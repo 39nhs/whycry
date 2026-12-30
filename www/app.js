@@ -1,0 +1,306 @@
+'use strict';
+const $ = s => document.querySelector(s), E = Engine, MIN = 60e3, HOUR = 60 * MIN, DAY = 24 * HOUR;
+const NAME = { hungry: '배고픔', sleepy: '졸림', gas: '트림·가스', diaper: '기저귀', cuddle: '안아줘·심심', hurt: '아픔·불편' };
+const SAY = { hungry: '배고픈 것 같아', sleepy: '졸린 것 같아', gas: '속이 불편한 것 같아 (트림·가스)', diaper: '기저귀 같아', cuddle: '안아 달라는 것 같아', hurt: '어디가 아프거나 불편한 것 같아' };
+const FIXED = [['hungry', '먹이니까'], ['sleepy', '재우니까'], ['gas', '트림·방귀 하고'], ['diaper', '기저귀 가니까'], ['cuddle', '안거나 놀아주니까'], ['hurt', '아픈·불편한 데 봐주니까']];
+const SIGNS = [['root', '입맛 다시거나 고개 돌려 찾음'], ['hand', '손을 빪'], ['yawn', '하품'], ['eyes', '눈·귀를 비빔'], ['legs', '다리를 배로 오므림'], ['arch', '몸을 뒤로 젖힘'], ['look', '눈 맞추면 덜 욺'], ['sharp', '갑자기 날카롭게 욺']];
+const SOUNDS = [['d_neh', '"네"'], ['d_owh', '"아우"'], ['d_eh', '"에"'], ['d_eairh', '"에어"'], ['d_heh', '"헤"']];
+const TRIED = [['x_hungry', '먹여봤어'], ['x_sleepy', '재워봤어'], ['x_gas', '트림시켜봤어'], ['x_diaper', '기저귀 확인했어'], ['x_cuddle', '안아봤어']];
+const METHOD = { basic: '개월 수 기준만', slow: '천천히 배우기', fast: '빨리 배우기', sound: '소리도 듣기' };
+const EV = { feed: '먹음', sleep: '잠듦', wake: '깸', diaper: '기저귀' };
+const LISTEN = 10;
+
+/* ---------- 저장: 이 기기 안의 IndexedDB만 쓴다 ---------- */
+let db, S = { name: '', birth: '', keep: true }, events = [], cries = [], model = null, activeId = null, logDays = 7;
+const req = r => new Promise((a, b) => { r.onsuccess = () => a(r.result); r.onerror = () => b(r.error); });
+const store = (n, m = 'readwrite') => db.transaction(n, m).objectStore(n);
+const put = (n, v) => req(store(n).put(v)), del = (n, k) => req(store(n).delete(k));
+async function openDb() {
+  const r = indexedDB.open('whycry', 1);
+  r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('kv', { keyPath: 'k' }); for (const n of ['events', 'cries']) d.createObjectStore(n, { keyPath: 'id' }); d.createObjectStore('audio', { keyPath: 'id' }); };
+  db = await req(r);
+  const s = await req(store('kv', 'readonly').get('settings')); if (s) S = { ...S, ...s.v };
+  events = await req(store('events', 'readonly').getAll()); cries = await req(store('cries', 'readonly').getAll());
+}
+let lastId = 0; const newId = () => lastId = Math.max(Date.now(), lastId + 1);
+const saveSet = () => put('kv', { k: 'settings', v: S });
+
+/* ---------- 도우미 ---------- */
+function h(tag, a = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(a)) { if (v == null || v === false) continue; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'class') e.className = v; else if (k === 'style') e.style.cssText = v; else e.setAttribute(k, v === true ? '' : v); }
+  e.append(...kids.flat().filter(x => x != null && x !== false)); return e;
+}
+const btn = (t, f, c) => h('button', { type: 'button', class: c, onclick: f }, t);
+function span(ms) { const m = Math.max(0, Math.floor(ms / MIN)); return m < 1 ? '방금' : m < 60 ? m + '분' : m < 1440 ? Math.floor(m / 60) + '시간' + (m % 60 ? ' ' + m % 60 + '분' : '') : Math.floor(m / 1440) + '일'; }
+const hrs = x => span(x * HOUR), clock = t => new Date(t).toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' });
+const local = t => new Date(t - new Date(t).getTimezoneOffset() * MIN).toISOString().slice(0, 16);
+const birthT = () => S.birth ? new Date(S.birth + 'T00:00').getTime() : null;
+const ageM = (t = Date.now()) => { const b = birthT(); return b === null ? null : Math.max(0, (t - b) / DAY / 30.44); };
+const lastEv = (...ty) => events.filter(e => ty.includes(e.type) && e.t <= Date.now()).sort((a, b) => b.t - a.t)[0];
+const relearn = () => { model = E.learn(cries, Date.now()); };
+
+let toastT;
+function toast(msg, ...acts) {
+  const t = $('#toast'); clearTimeout(toastT);
+  t.replaceChildren(h('span', {}, msg), ...acts.map(([l, f]) => btn(l, () => { t.hidden = true; f(); }))); t.hidden = false;
+  toastT = setTimeout(() => t.hidden = true, acts.length ? 8000 : 4000);
+}
+function dialog(...kids) { const d = $('#dlg'); d.replaceChildren(...kids); if (!d.open) d.showModal(); }
+const closeDlg = () => $('#dlg').open && $('#dlg').close();
+function confirmDlg(title, text, yes, f) { dialog(h('h2', {}, title), h('p', {}, text), h('div', { class: 'row', style: 'margin-top:18px' }, btn('취소', closeDlg, 'btn'), btn(yes, () => { closeDlg(); f(); }, 'btn main'))); }
+
+/* ---------- 돌봄 기록 ---------- */
+async function addEvent(type, t = Date.now(), quiet) {
+  const e = { id: newId(), type, t }; events.push(e); await put('events', e); changed();
+  if (!quiet) toast(EV[type] + ' 기록함', ['시간 고치기', () => editEvent(e)], ['취소', () => removeEvent(e)]);
+  return e;
+}
+async function removeEvent(e) { events = events.filter(x => x !== e); await del('events', e.id); changed(); }
+function editEvent(e) {
+  const inp = h('input', { type: 'datetime-local', value: local(e.t), max: local(Date.now()) });
+  const set = async t => { e.t = Math.min(t, Date.now()); await put('events', e); closeDlg(); changed(); };
+  dialog(h('h2', {}, EV[e.type] + ' 시간'),
+    h('div', { class: 'chips' }, [5, 10, 20, 30, 60, 120].map(m => btn(span(m * MIN) + ' 전', () => set(Date.now() - m * MIN)))),
+    h('label', { class: 'f' }, '직접 고르기', inp),
+    h('div', { class: 'row', style: 'margin-top:18px' }, btn('지우기', () => { closeDlg(); removeEvent(e); }, 'quiet'), btn('저장', () => { const t = new Date(inp.value).getTime(); if (t) set(t); }, 'btn main')));
+}
+/* 돌봄 시간을 나중에 고치면 아직 이유를 안 적은 울음의 추측도 다시 한다. 이유를 적은 것은 추측을 그대로 둔다. */
+async function reguess(c) {
+  c.ctx = E.context(events, c.t, ageM(c.t), c.signs); c.guess = E.predict(model, c.ctx, c.features);
+  // 채점용 답은 "해봤는데 계속 울어"를 빼고 남긴다. 이유를 적은 뒤에는 바꾸지 않는다.
+  const plain = E.context(events, c.t, ageM(c.t), c.signs.filter(s => !s.startsWith('x_')));
+  c.first = E.predict(model, plain, c.features); c.bets = Object.fromEntries(Object.entries(E.bets(model, plain, c.features)).map(([m, p]) => [m, p.map(v => +v.toFixed(4))])); c.usedSound = !!(c.features && model.sound && model.watch.now === 'sound'); await put('cries', c);
+}
+async function changed() { for (const c of cries) if (!c.label && Date.now() - c.t < DAY) await reguess(c); render(); }
+
+/* ---------- 듣기 ---------- */
+let rec = null;
+async function startRec() {
+  if (rec) return stopRec();
+  rec = { chunks: [], n: 0, pts: [] };
+  try {
+    rec.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
+    const ac = rec.ac = new AudioContext(); await ac.audioWorklet.addModule('rec.js'); await ac.resume();
+    const node = new AudioWorkletNode(ac, 'rec'), mute = ac.createGain(); mute.gain.value = 0;
+    ac.createMediaStreamSource(rec.stream).connect(node).connect(mute).connect(ac.destination);
+    const r = rec; let next = 0; r.fs = ac.sampleRate; r.tail = new Float32Array(Math.ceil(r.fs * .045));
+    node.port.onmessage = ({ data }) => {
+      if (rec !== r || r.done) return;
+      r.chunks.push(data); r.n += data.length; r.tail.copyWithin(0, data.length); r.tail.set(data.subarray(-r.tail.length), Math.max(0, r.tail.length - data.length));
+      const s = r.n / r.fs;
+      if (s >= next) { next = s + .05; const y = E.resample(r.tail, r.fs).subarray(0, E.N), p = E.pitch(y), d = E.rmsDb(y); r.pts.push([+(s / LISTEN).toFixed(3), p.clarity > .55 && p.f0 >= 200 && d > -50 ? Math.round(p.f0) : 0, Math.round(d)]); live(r, s); }
+      if (s >= LISTEN) stopRec();
+    };
+  } catch (e) {
+    const denied = e.name === 'NotAllowedError'; cleanRec(); render();
+    return dialog(h('h2', {}, '마이크를 못 켰어'), h('p', {}, denied ? '휴대폰 설정 > 앱 > 왜 울어? > 권한에서 마이크를 허용해 줘. 녹음 없이도 추측은 할 수 있어.' : '다른 앱이 마이크를 쓰고 있는지 확인해 줘. (' + e.name + ')'), h('div', { class: 'row', style: 'margin-top:18px' }, btn('닫기', closeDlg, 'btn')));
+  }
+  activeId = null; page('now'); render(); scrollTo(0, 0);
+}
+function live(r, s) {
+  $('#recText').textContent = s < 2 ? '듣는 중' : `그만 듣기 (${Math.ceil(LISTEN - s)}초)`; $('#rec').style.setProperty('--p', Math.min(1, s / LISTEN));
+  const c = $('#live'); if (c) trace(c, r.pts);
+}
+function cleanRec() { if (!rec) return; rec.stream?.getTracks().forEach(t => t.stop()); rec.ac?.close(); rec = null; $('#rec').style.removeProperty('--p'); $('#recText').textContent = '울음 듣기'; }
+async function stopRec() {
+  const r = rec; if (!r || r.done || !r.fs) return;
+  if (r.n / r.fs < 2) { cleanRec(); render(); return toast('너무 짧아. 2초 넘게 들려줘.'); }
+  r.done = true;
+  const all = new Float32Array(r.n); let o = 0; for (const c of r.chunks) { all.set(c, o); o += c.length; }
+  const pts = r.pts, fs = r.fs; cleanRec();
+  const x = E.resample(all, fs), a = E.analyze(x); await newCry(a, pts, x);
+}
+async function newCry(a, pts, x) {
+  const id = newId(), t = Date.now(), c = { id, t, signs: [], label: null, features: a?.isCry ? a.features : null, fv: E.FEATURE_VERSION, heard: a ? (a.isCry ? 'cry' : a.why) : 'none', f0: a ? Math.round(a.f0 || 0) : 0, pts: pts || null };
+  // 자는 중에 울었으면 깬 것이다. 안 적으면 깨어 있던 시간이 계속 0으로 남는다.
+  let woke = null;
+  if (lastEv('sleep', 'wake')?.type === 'sleep') { woke = { id: newId(), type: 'wake', t }; events.push(woke); await put('events', woke); }
+  cries.push(c); await reguess(c);
+  if (x && a.isCry && S.keep) { const i16 = new Int16Array(x.length); for (let i = 0; i < x.length; i++) i16[i] = Math.max(-1, Math.min(1, x[i])) * 32767; await put('audio', { id, pcm: i16.buffer }); }
+  activeId = id; page('now'); render(); scrollTo(0, 0);
+  if (woke) toast('자다가 울어서 깬 걸로 적었어', ['취소', () => removeEvent(woke)]);
+}
+/* 울음의 음높이를 점으로 그린다. 위로 갈수록 높은 소리, 클수록 큰 소리. */
+function trace(cv, pts) {
+  const w = cv.clientWidth, H = cv.clientHeight, k = devicePixelRatio || 1; if (!w) return; cv.width = w * k; cv.height = H * k;
+  const g = cv.getContext('2d'), st = getComputedStyle(document.documentElement); g.scale(k, k);
+  g.fillStyle = st.getPropertyValue('--line'); g.fillRect(0, H - 1, w, 1); g.fillStyle = st.getPropertyValue('--hot');
+  const small = H < 50, top = Math.max(-40, ...pts.map(p => p[2]));
+  for (const [x, f, d] of pts) { if (!f) continue; const y = 1 - Math.max(0, Math.min(1, Math.log2(f / 200) / Math.log2(6))), r = (small ? 1 : 2.2) + (small ? .8 : 3) * Math.max(0, 1 + (d - top) / 25); g.beginPath(); g.arc(5 + x * (w - 10), 6 + y * (H - 14), r, 0, 7); g.fill(); }
+}
+
+/* ---------- 이유 적기 ---------- */
+/* 받침에 맞춰 '로'나 '으로' */
+const ro = w => { const k = (w.charCodeAt(w.length - 1) - 0xAC00) % 28; return k && k !== 8 ? '으로' : '로'; };
+async function setLabel(c, label) {
+  c.label = label; c.labeledAt = Date.now(); await put('cries', c);
+  const type = { hungry: 'feed', sleepy: 'sleep', diaper: 'diaper' }[label], now = Date.now(); let extra = '';
+  if (type && now - c.t < 3 * HOUR) {
+    const t = now - c.t < 30 * MIN ? now : c.t + 10 * MIN;
+    if (!events.some(e => e.type === type && Math.abs(e.t - t) < 30 * MIN && e.t >= c.t - 5 * MIN)) { await addEvent(type, t, true); extra = ` ${EV[type]}도 같이 기록했어.`; }
+  }
+  const before = model.watch.now; if (activeId === c.id) activeId = null; relearn(); await changed();
+  if (model.watch.now !== before) extra += ` 점수를 보고 '${METHOD[model.watch.now]}'로 바꿨어.`;
+  toast((label === 'unknown' ? '모르는 걸로 적었어.' : NAME[label] + ro(NAME[label]) + ' 적었어.') + extra, ['고치기', () => openCry(c)]);
+}
+const askBtns = (c, after) => h('div', { class: 'ask' }, FIXED.map(([k, l]) => btn(l, () => { after?.(); setLabel(c, k); })), btn('모르겠어', () => { after?.(); setLabel(c, 'unknown'); }, 'full'));
+
+function because(c) {
+  const x = c.ctx, a = [];
+  a.push(x.feed === null ? '먹은 기록이 없어' : x.feed < 1 / 60 ? '방금 먹었어' : `먹은 지 ${hrs(x.feed)}`);
+  a.push(x.awake === null ? '깬 기록이 없어' : x.awake < 1 / 60 ? '방금 깼어' : `깬 지 ${hrs(x.awake)}`);
+  if (x.diaper !== null) a.push(x.diaper < 1 / 60 ? '기저귀 방금 갊' : `기저귀 간 지 ${hrs(x.diaper)}`);
+  return a.join(', ') + '.';
+}
+function soundNote(c) {
+  if (c.heard === 'none') return '';
+  if (c.heard !== 'cry') return { short: '녹음이 너무 짧아서', quiet: '소리가 너무 작아서', noise: '울음소리가 잘 안 잡혀서', other: '아기 울음처럼 안 들려서', adult: '아기 울음보다 낮은 소리라서' }[c.heard] + ' 소리는 안 썼어.';
+  if (c.usedSound) return '이 아기 울음소리도 같이 봤어.';
+  return '소리는 점수만 재고 추측에는 안 넣었어.';
+}
+function cryCard(c) {
+  const g = c.guess, sure = g[0].p >= .4, two = g[1].p > g[0].p - .08, am = ageM(c.t);
+  const chip = ([k, l]) => h('button', { type: 'button', 'aria-pressed': String(c.signs.includes(k)), onclick: async () => { c.signs = c.signs.includes(k) ? c.signs.filter(s => s !== k) : [...c.signs, k]; await reguess(c); render(); } }, l);
+  const known = c.ctx.feed !== null || c.ctx.awake !== null || c.signs.length || c.usedSound;
+  const cv = c.pts && h('canvas', { class: 'trace', role: 'img', 'aria-label': '울음의 높낮이' });
+  if (cv) requestAnimationFrame(() => trace(cv, c.pts));
+  return h('article', { class: 'card' }, cv,
+    h('p', { class: 'answer' }, !known ? '아직은 모르겠어' : !sure ? `잘 모르겠어. 굳이 고르면 ${NAME[g[0].reason]}` : two ? `${NAME[g[0].reason]} 아니면 ${NAME[g[1].reason]}` : SAY[g[0].reason]),
+    h('p', { class: 'dim' }, !known ? '위에서 먹은 시간과 깬 시간을 적어 주면 추측할 수 있어.' : because(c)),
+    known ? h('ol', { class: 'bars' }, g.slice(0, 4).map(r => h('li', {}, h('span', {}, NAME[r.reason]), h('i', { style: `width:${(r.p * 100).toFixed(1)}%` }), h('b', {}, Math.round(r.p * 100) + '%')))) : null,
+    known ? h('p', { class: 'why' }, '퍼센트는 재서 나온 확률이 아니라 어림한 점수야.') : null,
+    soundNote(c) ? h('p', { class: 'why' }, soundNote(c)) : null,
+    c.signs.includes('sharp') || g[0].reason === 'hurt' ? h('p', { class: 'why' }, btn('이럴 땐 바로 병원', () => dialog(hospital(), h('div', { class: 'row', style: 'margin-top:18px' }, btn('닫기', closeDlg, 'btn'))), 'quiet')) : null,
+    h('h3', {}, '지금 이런 모습이 보여?'), h('div', { class: 'chips' }, SIGNS.map(chip)),
+    am === null || am < 4 ? [h('h3', {}, '크게 울기 직전에 이렇게 들렸어?'), h('div', { class: 'chips' }, SOUNDS.map(chip)), h('p', { class: 'why' }, '던스턴 방식이야. 과학적으로 확인된 적이 없어서 아주 조금만 반영해.')] : null,
+    h('h3', {}, '해봤는데 계속 울어?'), h('div', { class: 'chips' }, TRIED.map(chip)),
+    h('h3', {}, '뭐 하니까 그쳤어?'), askBtns(c),
+    h('div', { class: 'row' }, btn('나중에 적을게', () => { activeId = null; render(); }, 'quiet'), btn('이 기록 지우기', () => dropCry(c), 'quiet')));
+}
+async function dropCry(c) {
+  const au = await req(store('audio', 'readonly').get(c.id)); cries = cries.filter(x => x !== c); await del('cries', c.id); await del('audio', c.id); if (activeId === c.id) activeId = null; relearn(); render();
+  toast('지웠어', ['되돌리기', async () => { cries.push(c); await put('cries', c); if (au) await put('audio', au); relearn(); render(); }]);
+}
+async function openCry(c) {
+  const au = await req(store('audio', 'readonly').get(c.id)), kids = [h('h2', {}, `${new Date(c.t).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric' })} ${clock(c.t)} 울음`)];
+  let url;
+  if (au) { url = URL.createObjectURL(wav(new Int16Array(au.pcm))); kids.push(h('audio', { controls: true, src: url, style: 'width:100%' })); }
+  kids.push(h('p', { class: 'dim', style: 'margin-top:8px' }, `앱 추측: ${NAME[c.guess[0].reason]} ${Math.round(c.guess[0].p * 100)}%. ${because(c)}`));
+  if (c.label) kids.push(h('p', {}, '적은 이유: ' + (NAME[c.label] || '모름')));
+  kids.push(h('h3', {}, c.label ? '이유 고치기' : '뭐 하니까 그쳤어?'), askBtns(c, closeDlg), h('div', { class: 'row' }, btn('지우기', () => { closeDlg(); dropCry(c); }, 'quiet'), btn('닫기', closeDlg, 'btn')));
+  dialog(...kids); if (url) $('#dlg').addEventListener('close', () => URL.revokeObjectURL(url), { once: true });
+}
+function wav(p) {
+  const b = new DataView(new ArrayBuffer(44)), s = (o, t) => [...t].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0)));
+  s(0, 'RIFF'); b.setUint32(4, 36 + p.byteLength, true); s(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true); b.setUint32(24, E.FS, true); b.setUint32(28, E.FS * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); s(36, 'data'); b.setUint32(40, p.byteLength, true);
+  return new Blob([b, p], { type: 'audio/wav' });
+}
+
+/* ---------- 화면 ---------- */
+let cur = 'now';
+function page(p) { cur = p; for (const id of ['now', 'log', 'set']) $('#' + id).hidden = id !== p; document.querySelectorAll('nav button').forEach(b => b.dataset.page === p ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')); $('#recbar').hidden = p !== 'now'; }
+function render() { if (cur === 'now') drawNow(); if (cur === 'log') drawLog(); if (cur === 'set') drawSet(); }
+function drawNow() {
+  const now = Date.now(), b = birthT(); $('#title').textContent = S.name ? S.name + ', 왜 울어?' : '왜 울어?';
+  if (b !== null) { const d = Math.floor((now - b) / DAY); $('#age').textContent = d < 100 ? `태어난 지 ${d + 1}일` : `${Math.floor(ageM())}개월`; } else $('#age').textContent = '';
+  const f = lastEv('feed'), s = lastEv('sleep', 'wake'), d = lastEv('diaper'), ago = e => !e ? '아직 없음' : now - e.t < MIN ? '방금' : span(now - e.t);
+  const care = (l, e, act, fn) => h('button', { type: 'button', onclick: fn, 'aria-label': `${l} ${ago(e)}. 누르면 ${act}` }, h('span', {}, l), h('strong', {}, ago(e)), h('em', {}, act));
+  const asleep = s?.type === 'sleep';
+  $('#care').replaceChildren(care('먹은 지', f, '지금 먹음', () => addEvent('feed')), care(asleep ? '자는 중' : '깬 지', s, asleep ? '지금 깸' : s ? '지금 잠듦' : '방금 깸', () => addEvent(asleep || !s ? 'wake' : 'sleep')), care('기저귀 간 지', d, '지금 갊', () => addEvent('diaper')));
+  const c = cries.find(x => x.id === activeId), A = $('#active'), wait = cries.filter(x => !x.label && x.id !== activeId && now - x.t < 2 * DAY).sort((a, b) => b.t - a.t);
+  if (rec) { if (!$('#live')) A.replaceChildren(h('div', { class: 'card' }, h('p', {}, '울음소리가 들리게 가까이 대줘.'), h('canvas', { id: 'live', class: 'trace', 'aria-hidden': 'true' }))); }
+  else if (c) A.replaceChildren(cryCard(c));
+  else {
+    const r = E.rhythm(events, now, ageM());
+    A.replaceChildren(!S.birth ? h('div', { class: 'card' }, h('p', {}, '생일을 알려주면 개월 수에 맞춰 추측할 수 있어.'), h('label', { class: 'f' }, '태어난 날', birthInput()))
+      : h('p', { class: 'dim', style: 'margin:14px 2px 0' }, r.feedN >= 4 ? `요즘 ${hrs(Math.round(r.feed * 12) / 12)}쯤마다 먹어.` : '울면 아래 단추를 눌러 10초쯤 들려줘. 먹고 잔 시간을 적어 둘수록 추측할 거리가 늘어.'));
+  }
+  $('#waiting').replaceChildren(...(wait.length && !rec ? [h('h2', {}, '이유를 안 적은 울음'), h('ul', { class: 'list' }, wait.slice(0, 5).map(cryRow))] : []));
+}
+const birthInput = () => h('input', { type: 'date', value: S.birth, max: local(Date.now()).slice(0, 10), onchange: async e => { if (e.target.value && new Date(e.target.value) > Date.now()) return; S.birth = e.target.value; await saveSet(); await changed(); } });
+function cryRow(c) {
+  const cv = c.pts ? h('canvas', { 'aria-hidden': 'true' }) : h('span'); if (c.pts) requestAnimationFrame(() => trace(cv, c.pts));
+  return h('li', {}, h('button', { type: 'button', onclick: () => openCry(c) }, h('time', {}, clock(c.t)), h('span', { class: 'cry' }, '울음: ' + (c.label ? NAME[c.label] || '이유 모름' : '이유 안 적음')), cv));
+}
+function drawLog() {
+  const s = E.score(cries), out = [h('header', {}, h('h1', {}, '기록'))];
+  const box = [h('p', { class: 'dim' }, '앱이 처음에 맞힌 울음')];
+  if (!s.n) box.push(h('p', {}, '아직 없어. 울음을 듣고 이유를 적으면 앱이 얼마나 맞히는지 여기 나와.'));
+  else {
+    box.push(h('p', { class: 'score' }, `${s.n}번 중 ${s.hit}번`), h('p', {}, `둘까지 고르면 ${s.hit2}번 맞혔어.`));
+    if (s.n >= 30) box.push(h('p', { class: 'why' }, `늘 가장 흔했던 이유만 찍었다면 ${s.common}번. ` + (s.hit - s.common > 1.4 * Math.sqrt(s.n) ? '찍는 것보다 확실히 나아.' : s.hit > s.common ? '아직 우연일 수도 있는 차이야.' : '아직 찍는 것보다 나을 게 없어.')));
+    else box.push(h('p', { class: 'why' }, '30번은 넘어야 믿을 만한지 대충 알 수 있어.'));
+  }
+  out.push(h('div', { class: 'card' }, box));
+  const w = model.watch, last = w.log[w.log.length - 1];
+  out.push(h('div', { class: 'card' }, h('p', { class: 'dim' }, '배우는 방식 점수'),
+    h('ul', { class: 'methods' }, w.table.map(m => h('li', m.method === w.now ? { class: 'on' } : {}, h('span', {}, METHOD[m.method]), h('b', {}, m.points === null ? '-' : m.points + '점'), h('em', {}, m.method === w.now ? '쓰는 중' : m.n ? `${m.n}번 채점` : '아직')))),
+    h('p', { class: 'why' }, '울 때마다 네 방식이 따로 답을 내고, 이유를 적으면 채점해. 최근 기록에서 확실히 앞서는 방식으로 갈아타고, 뒤집히면 되돌아가. 아무거나 찍으면 17점쯤이야.'),
+    last ? h('p', { class: 'why' }, `${new Date(last.t).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric' })}에 '${METHOD[last.from]}'에서 '${METHOD[last.to]}'로 바꿨어.`) : null));
+  const items = [...events.map(e => ({ t: e.t, e })), ...cries.map(c => ({ t: c.t, c }))].sort((a, b) => b.t - a.t), lim = Date.now() - logDays * DAY, days = new Map();
+  for (const i of items) if (i.t > lim) { const k = new Date(i.t).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' }); if (!days.has(k)) days.set(k, []); days.get(k).push(i); }
+  for (const [k, v] of days) out.push(h('h2', {}, k), h('ul', { class: 'list' }, v.map(i => i.c ? cryRow(i.c) : h('li', {}, h('button', { type: 'button', onclick: () => editEvent(i.e) }, h('time', {}, clock(i.t)), h('span', {}, EV[i.e.type]), h('span'))))));
+  if (items.some(i => i.t <= lim)) out.push(btn('더 예전 기록 보기', () => { logDays += 14; drawLog(); }, 'btn wide'));
+  $('#log').replaceChildren(...out);
+}
+const hospital = () => h('div', { class: 'text' }, h('h2', {}, '이럴 땐 앱 말고 병원'), h('ul', {}, ['3개월이 안 됐는데 열이 38도 이상', '축 처지거나 깨워도 잘 안 깸', '숨쉬기 힘들어하거나 입술이 파래짐', '달래도 몇 시간씩 계속 울거나, 평소와 전혀 다르게 날카롭게 욺', '계속 토하거나 잘 못 먹고 소변이 확 줄어듦'].map(t => h('li', {}, t))), h('p', {}, '숨쉬기 힘들어하거나 의식이 흐리면 바로 119.'));
+function drawSet() {
+  const n = h('input', { type: 'text', value: S.name, maxlength: 12, autocomplete: 'off', onchange: async e => { S.name = e.target.value.trim(); await saveSet(); } });
+  $('#set').replaceChildren(h('header', {}, h('h1', {}, '설정')),
+    h('div', { class: 'card' }, h('label', { style: 'margin-top:0', class: 'f' }, '아기 이름 (안 적어도 돼)', n), h('label', { class: 'f' }, '태어난 날', birthInput()),
+      h('label', { class: 'c', style: 'margin-top:10px' }, h('input', { type: 'checkbox', ...(S.keep ? { checked: true } : {}), onchange: async e => { S.keep = e.target.checked; await saveSet(); } }), h('span', {}, '울음 녹음도 남겨서 다시 듣기'))),
+    h('div', { class: 'card hosp' }, hospital()),
+    h('div', { class: 'card text' }, h('h2', { style: 'margin-top:0' }, '어떻게 추측해?'),
+      h('p', {}, '울음 번역기가 아니라, 먹고 잔 시간과 보이는 모습으로 어림하는 앱이야. 적어 준 이유가 쌓이면 이 아기에게 맞게 조금씩 바뀌어.'),
+      h('p', {}, '배우는 방식 네 가지를 점수로 견줘서 이 아기에게 잘 맞는 쪽을 써. 소리도 그중 하나라 점수가 앞설 때만 쓰는데, 안 쓰게 될 가능성이 커.'),
+      h('h3', {}, '근거가 있는 것'),
+      h('ul', {}, ['입맛 다시기, 손 빨기, 고개 돌려 찾기는 배고픔 신호 (미국 CDC). 우는 건 배고픔의 늦은 신호야.', '하품, 눈 비비기는 졸림 신호 (클리블랜드 클리닉)', '울음이 맞는지 가리기: 진짜 울음과 생활 소리로 배웠어. 배운 적 없는 녹음에서 울음의 84~92%를 알아들었고, 생활 소리는 12%쯤 울음으로 착각해. 웃음소리와 고양이 소리를 자주 헷갈려.', '먹는 간격은 CDC, 깨어 있는 시간은 클리블랜드 클리닉이 말하는 범위 안에서 골랐어. 아기마다 달라.'].map(t => h('li', {}, t))),
+      h('h3', {}, '근거가 약하거나 없는 것'),
+      h('ul', {}, ['울음소리로 이유 맞히기: 아기 24명의 울음으로 배고픔·외로움·불편함을 가린 2023년 연구에서 AI 36%, 사람 약 35%였어. 같은 녹음으로 직접 다시 재도 33~36%였어. 찍으면 33%야.', '울음소리로 아픔 알아채기: 평범한 울음 10번 중 1번을 아픔으로 잘못 알리게 해도 아픈 울음의 절반을 놓쳐서 넣지 않았어.', '"네", "아우" 같은 던스턴 방식: 독립된 검증을 찾지 못했어.', '신호마다 몇 점을 줄지, 기저귀 3시간 기준, 다리 오므림을 가스로 보는 것: 자료 없이 어림해서 정했어.'].map(t => h('li', {}, t)))),
+    h('div', { class: 'card text src' }, h('h2', { style: 'margin-top:0' }, '녹음 자료 출처'),
+      h('p', {}, '울음이 맞는지 가리는 부분은 아래 공개 녹음과 컴퓨터 음성으로 배웠어. 앱에는 녹음이 없고, 녹음을 분석해서 배운 숫자만 들어 있어.'),
+      h('ul', {}, [
+        ['Donate-a-Cry corpus', 'Donate-a-Cry 캠페인, 정리본 KTH (A. N. Rizal, J. Jan, L. Dürlich, S. Chen). 이용 조건 ODbL 1.0', 'github.com/gveres/donateacry-corpus'],
+        ['ESC-50: Dataset for Environmental Sound Classification', 'K. J. Piczak, 2015. 이용 조건 CC BY-NC 3.0 (비상업). 녹음마다의 원작자는 주소 안의 LICENSE에 있어.', 'github.com/karoldvl/ESC-50'],
+        ['EnesBabyCries1', 'M. Lockhart-Bouron, A. Anikin, K. Pisanski 외, Communications Psychology, 2023. 저자들이 다시 쓸 수 있게 공개한 자료', 'osf.io/ru7na, doi.org/10.1038/s44271-023-00022-z'],
+      ].map(([n, t, u]) => h('li', {}, h('b', {}, n), h('br'), t, h('br'), h('small', {}, u))))),
+    h('div', { class: 'card' }, h('p', {}, '기록과 녹음은 이 휴대폰 안에만 있어. 앱을 지우면 같이 지워지니 가끔 백업해 둬.'),
+      h('div', { class: 'stack' }, btn('백업 파일 만들기', backup, 'btn'), btn('백업 불러오기', () => $('#file').click(), 'btn'),
+        btn('녹음만 지우기', () => confirmDlg('녹음을 지울까?', '모든 울음 녹음이 지워지고 되돌릴 수 없어. 배운 내용과 기록은 남아.', '지우기', async () => { await req(store('audio').clear()); toast('녹음을 지웠어'); }), 'btn'),
+        btn('전부 지우기', () => confirmDlg('전부 지울까?', '기록, 녹음, 배운 내용, 설정이 모두 지워지고 되돌릴 수 없어.', '전부 지우기', async () => { for (const s of ['events', 'cries', 'audio', 'kv']) await req(store(s).clear()); location.reload(); }), 'btn'))));
+}
+
+/* ---------- 백업 ---------- */
+function backup() {
+  const name = `왜울어_백업_${local(Date.now()).slice(0, 10)}.json`, text = JSON.stringify({ app: 'whycry', v: 1, settings: S, events, cries });
+  if (window.Phone) return Phone.save(name, text);
+  const a = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'application/json' })), download: name }); a.click(); toast('백업 파일을 만들었어. 녹음은 안 들어 있어.');
+}
+window.onSaved = ok => toast(ok ? '백업했어. 녹음 소리는 안 들어 있어.' : '백업을 저장하지 못했어');
+window.onBack = () => { if ($('#dlg').open) { closeDlg(); return true; } if (rec) { cleanRec(); render(); return true; } if (cur !== 'now') { page('now'); render(); return true; } return false; };
+window.onHide = () => { if (rec && !rec.done) { cleanRec(); render(); } };
+function readBackup(d) {
+  const num = Number.isFinite, bad = () => { throw new Error('format'); };
+  if (d?.app !== 'whycry' || !Array.isArray(d.events) || !Array.isArray(d.cries)) bad();
+  const ev = d.events.map(e => num(e.id) && num(e.t) && EV[e.type] ? { id: e.id, t: e.t, type: e.type } : bad());
+  const cr = d.cries.map(c => num(c.id) && num(c.t) && c.ctx && Array.isArray(c.guess) && c.guess.length === 6 && c.guess.every(g => NAME[g.reason] && num(g.p)) && (c.features === null || (Array.isArray(c.features) && c.features.length === 33 && c.features.every(num))) && (c.label === null || c.label === 'unknown' || NAME[c.label]) && Array.isArray(c.signs) && (c.pts === null || Array.isArray(c.pts)) ? c : bad());
+  return { ev, cr, set: { name: String(d.settings?.name || '').slice(0, 12), birth: /^\d{4}-\d\d-\d\d$/.test(d.settings?.birth) ? d.settings.birth : '', keep: d.settings?.keep !== false } };
+}
+$('#file').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const d = readBackup(JSON.parse(await f.text()));
+    confirmDlg('백업을 불러올까?', `돌봄 기록 ${d.ev.length}개, 울음 ${d.cr.length}개. 지금 있는 기록에 합쳐져.`, '불러오기', async () => {
+      const m = (a, b) => [...new Map([...a, ...b].map(x => [x.id, x])).values()];
+      events = m(d.ev, events); cries = m(d.cr, cries); if (!S.birth) S = d.set; await saveSet(); for (const x of events) await put('events', x); for (const x of cries) await put('cries', x); relearn(); render(); toast('불러왔어');
+    });
+  } catch { toast('이 앱의 백업 파일이 아니야'); }
+};
+
+/* ---------- 시작 ---------- */
+$('#rec').onclick = startRec; $('#norec').onclick = () => { if (!rec) newCry(null, null, null); };
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => { if (rec) { cleanRec(); } page(b.dataset.page); render(); scrollTo(0, 0); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) onHide(); else render(); });
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => render());
+openDb().then(() => { relearn(); render(); $('#dock').inert = false; navigator.storage?.persist?.(); setInterval(() => { if (!rec && cur === 'now' && !activeId && !$('#now input')) drawNow(); }, 30e3); }).catch(e => $('#active').replaceChildren(h('div', { class: 'card' }, h('p', {}, '기록을 불러오지 못했어. 앱을 완전히 껐다 켜 줘. 계속 이러면 앱을 지우지 말고 알려줘. (' + (e?.name || e) + ')'))));

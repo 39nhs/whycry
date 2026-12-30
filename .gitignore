@@ -1,0 +1,14 @@
+# 서명 키는 절대 올리지 않는다
+*.jks
+*.keystore
+*.pass
+*.pem
+# 받은 녹음과 거기서 뽑은 값
+data/
+*.pcm
+*.wav
+*.zip
+# 만들어진 파일
+*.apk
+*.aab
+__pycache__/
