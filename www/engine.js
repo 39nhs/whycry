@@ -268,18 +268,24 @@ function context(events, now, ageMonths, signs) {
   // 잠든 기록이 더 나중이면 방금 깬 것으로 본다.
   const awake = s !== null && (w === null || s > w) ? (now - s < 18 * H ? 0 : null) : since('wake');
   return { feed, diaper, awake, feedR: feed === null ? null : feed / r.feed, wakeR: awake === null ? null : awake / r.wake,
-    diaperR: diaper === null ? null : diaper / 3, age: ageMonths, signs: signs || [] };
+    diaperR: diaper === null ? null : diaper / 3, age: ageMonths, hour: hourOf(now), signs: signs || [] };
 }
 
+/* 하루 중 시각마다 이유가 흔한 정도. 집에서 녹음한 아기 24명(1~4개월)의 울음 604개로 배웠다(tools/ctxapp.py).
+   [늘, 새벽 6시쯤에 크고 저녁 6시쯤에 작음, 자정에 크고 낮 12시에 작음] */
+const HOUR = { hungry: [0.11, 0.18, 0.12], cuddle: [0.19, -0.34, 0.07], other: [-0.3, 0.15, -0.18], feed: 0.7 };   // feed: 먹은 시간을 믿는 세기. 1이면 너무 자신했다
+const hourOf = t => { const d = new Date(t); return d.getHours() + d.getMinutes() / 60; };
+const wave = h => h == null ? [0, 0] : [Math.sin(h * Math.PI / 12), Math.cos(h * Math.PI / 12)];
 function priorLogits(c) {
   const old = c.age != null && c.age >= 6;
   const z = {
-    hungry: c.feedR === null ? 0.2 : -1.3 + 2.8 * sig((c.feedR - 0.75) * 7),
+    hungry: c.feedR === null ? 0.2 : 0.2 + HOUR.feed * (-1.5 + 2.8 * sig((c.feedR - 0.75) * 7)),
     sleepy: c.wakeR === null ? 0 : -1.4 + 2.8 * sig((c.wakeR - 0.85) * 7),
     gas: (c.feed === null ? -0.5 : c.feed < 0.75 ? 0.9 : -0.9) - (old ? 0.8 : 0),
     diaper: c.diaperR === null ? -0.6 : -1.4 + 1.6 * sig((c.diaperR - 0.9) * 6),
     cuddle: 0, hurt: -1.2,   // 집에서 녹음한 2023년 연구에서 외로움이 배고픔만큼 흔했다
   };
+  if (c.hour != null) { const [a, b] = wave(c.hour); for (const k of REASONS) { const w = k === 'sleepy' ? null : HOUR[k] || HOUR.other; if (w) z[k] += (w[0] + w[1] * a + w[2] * b) * (old ? 0.5 : 1); } }
   for (const s of c.signs) for (const [k, v] of Object.entries(SIGNS[s] || {})) z[k] += v;
   return REASONS.map(k => z[k]);
 }
@@ -345,7 +351,8 @@ const METHODS = ['basic', 'slow', 'fast', 'sound'];
 const START = 'slow', LAM = 0.3;
 function learn(cries, now) {
   const rows = cries.filter(c => REASONS.includes(c.label)).sort((a, b) => a.t - b.t).map(c => ({
-    y: REASONS.indexOf(c.label), x: ctxVec(c.ctx), off: priorLogits(c.ctx), f: c.features || null,
+    y: REASONS.indexOf(c.label), x: ctxVec(c.ctx), off: priorLogits({ ...c.ctx, hour: c.ctx.hour ?? hourOf(c.t) }),   // 1.4.0까지의 기록에는 시각이 없다
+    f: c.features || null,
     w: 0.5 ** ((now - c.t) / (45 * DAY)),       // 아기는 금방 크므로 오래된 기록은 덜 센다
   }));
   return { n: rows.length, nSound: rows.filter(r => r.f).length, W: { basic: trainContext([], 3), slow: trainContext(rows, 3), fast: trainContext(rows, 1) }, sound: trainSound(rows), watch: watch(cries) };
@@ -404,6 +411,6 @@ function score(cries) {
   return { n: d.length, hit, hit2, common, counts: cnt };
 }
 
-const api = { FS, REASONS, SIGNS, FEATURE_VERSION, resample, Resampler, Listener, CryNet, netMel, analyze, MODEL, pitch, rmsDb, rhythm, context, learn, bets, predict, watch, METHODS, score, N, HOP, bank, powerSpectrum, quant, avg, sd };
+const api = { FS, REASONS, SIGNS, FEATURE_VERSION, resample, Resampler, Listener, CryNet, netMel, analyze, MODEL, pitch, rmsDb, rhythm, context, learn, bets, predict, watch, METHODS, score, HOUR, N, HOP, bank, powerSpectrum, quant, avg, sd };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Engine = api;
 })(typeof self !== 'undefined' ? self : this);

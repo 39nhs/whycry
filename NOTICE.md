@@ -34,6 +34,7 @@
 ### EnesBabyCries1
 - M. Lockhart-Bouron, A. Anikin, K. Pisanski, S. Corvin, C. Cornec, L. Papet, F. Levréro, C. Fauchon, H. Patural, D. Reby, N. Mathevon. "Infant cries convey both stable and dynamic information about age and identity". Communications Psychology 1, 26 (2023). https://doi.org/10.1038/s44271-023-00022-z
 - https://osf.io/ru7na
+- 녹음 이름에 적힌 시각과 이유로 하루 중 시각마다 이유가 흔한 정도도 셌다(`www/engine.js`의 `HOUR`)
 - 논문은 CC BY이고 녹음을 다시 쓸 수 있게 공개한다고 적었지만, 자료를 받는 곳(OSF)에는 라이선스 표시가 없다 (2026-12-30 확인)
 
 ### 컴퓨터 음성

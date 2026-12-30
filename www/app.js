@@ -186,7 +186,8 @@ function because(c) {
   a.push(x.feed === null ? '먹은 기록이 없어' : x.feed < 1 / 60 ? '방금 먹었어' : `먹은 지 ${hrs(x.feed)}`);
   a.push(x.awake === null ? '깬 기록이 없어' : x.awake < 1 / 60 ? '방금 깼어' : `깬 지 ${hrs(x.awake)}`);
   if (x.diaper !== null) a.push(x.diaper < 1 / 60 ? '기저귀 방금 갊' : `기저귀 간 지 ${hrs(x.diaper)}`);
-  return a.join(', ') + '.';
+  const top = c.guess[0].reason, m = x.hour == null ? '' : x.hour < 7 && top === 'hungry' ? ' 밤과 새벽엔 배고픈 울음이 흔해.' : x.hour >= 18 && x.hour < 23 && top === 'cuddle' ? ' 저녁엔 안아달라는 울음이 흔해.' : '';
+  return a.join(', ') + '.' + m;
 }
 function soundNote(c) {
   if (c.heard === 'none') return '';
@@ -314,9 +315,9 @@ function drawSet() {
       h('p', {}, '울음 번역기가 아니라, 먹고 잔 시간과 보이는 모습으로 어림하는 앱이야. 적어 준 이유가 쌓이면 이 아기에게 맞게 조금씩 바뀌어.'),
       h('p', {}, '배우는 방식 네 가지를 점수로 견줘서 이 아기에게 잘 맞는 쪽을 써. 소리도 그중 하나라 점수가 앞설 때만 쓰는데, 안 쓰게 될 가능성이 커.'),
       h('h3', {}, '근거가 있는 것'),
-      h('ul', {}, ['입맛 다시기, 손 빨기, 고개 돌려 찾기는 배고픔 신호 (미국 CDC). 우는 건 배고픔의 늦은 신호야.', '하품, 눈 비비기는 졸림 신호 (클리블랜드 클리닉)', '울음이 맞는지 가리기: 진짜 울음과 생활 소리로 배웠어. 배운 적 없는 녹음 모음에서 울음의 87~96%를 알아들었고, 생활 소리는 5%, 웃음이나 고양이처럼 헷갈리는 소리는 10%쯤 울음으로 착각해. 아이 말소리와 노래를 제일 자주 헷갈려.', '먹는 간격은 CDC, 깨어 있는 시간은 클리블랜드 클리닉이 말하는 범위 안에서 골랐어. 아기마다 달라.'].map(t => h('li', {}, t))),
+      h('ul', {}, ['입맛 다시기, 손 빨기, 고개 돌려 찾기는 배고픔 신호 (미국 CDC). 우는 건 배고픔의 늦은 신호야.', '하품, 눈 비비기는 졸림 신호 (클리블랜드 클리닉)', '울음이 맞는지 가리기: 진짜 울음과 생활 소리로 배웠어. 배운 적 없는 녹음 모음에서 울음의 87~96%를 알아들었고, 생활 소리는 5%, 웃음이나 고양이처럼 헷갈리는 소리는 10%쯤 울음으로 착각해. 아이 말소리와 노래를 제일 자주 헷갈려.', '하루 중 시각: 집에서 녹음한 아기 24명의 울음 604개에서 밤과 새벽엔 배고픔이, 저녁엔 안아달라는 울음이 많았어. 이 기록을 앱에 넣고 처음 보는 아기로 재보니, 이유를 적으면서 쓰면 배고픔, 안아줘, 불편함 가운데 첫 추측이 44%, 둘까지 고르면 77% 맞았어. 찍으면 33%, 67%야. 1~4개월 아기 기록이라 더 크면 다를 수 있어.', '먹는 간격은 CDC, 깨어 있는 시간은 클리블랜드 클리닉이 말하는 범위 안에서 골랐어. 아기마다 달라.'].map(t => h('li', {}, t))),
       h('h3', {}, '근거가 약하거나 없는 것'),
-      h('ul', {}, ['울음소리로 이유 맞히기: 아기 24명의 울음으로 배고픔·외로움·불편함을 가린 2023년 연구에서 AI 36%, 사람 약 35%였어. 같은 녹음으로 직접 다시 재도 33~36%였어. 찍으면 33%야.', '울음소리로 아픔 알아채기: 평범한 울음 10번 중 1번을 아픔으로 잘못 알리게 해도 아픈 울음의 절반을 놓쳐서 넣지 않았어.', '"네", "아우" 같은 던스턴 방식: 독립된 검증을 찾지 못했어.', '신호마다 몇 점을 줄지, 기저귀 3시간 기준, 다리 오므림을 가스로 보는 것: 자료 없이 어림해서 정했어.'].map(t => h('li', {}, t)))], 'card text'),
+      h('ul', {}, ['울음소리로 이유 맞히기: 아기 24명의 울음으로 배고픔·외로움·불편함을 가린 2023년 연구에서 AI 36%, 사람 약 35%였어. 같은 녹음으로 직접 다시 재도 33~36%였어. 찍으면 33%야. 그래서 소리보다 시간을 먼저 봐.', '울음소리로 아픔 알아채기: 평범한 울음 10번 중 1번을 아픔으로 잘못 알리게 해도 아픈 울음의 절반을 놓쳐서 넣지 않았어.', '"네", "아우" 같은 던스턴 방식: 독립된 검증을 찾지 못했어.', '신호마다 몇 점을 줄지, 기저귀 3시간 기준, 다리 오므림을 가스로 보는 것: 자료 없이 어림해서 정했어.'].map(t => h('li', {}, t)))], 'card text'),
     fold('src', '녹음 자료 출처', () => [
       h('p', {}, '울음이 맞는지 가리는 부분은 아래 공개 녹음과 컴퓨터 음성으로 배웠어. 앱에는 녹음이 없고, 녹음을 분석해서 배운 숫자만 들어 있어.'),
       h('ul', {}, [
@@ -345,7 +346,7 @@ function readBackup(d) {
   const marks = b => b == null || (typeof b === 'object' && Object.values(b).every(p => Array.isArray(p) && p.length === 6 && p.every(num)));
   if (d?.app !== 'whycry' || !Array.isArray(d.events) || !Array.isArray(d.cries)) bad();
   const ev = d.events.map(e => num(e.id) && num(e.t) && EV[e.type] ? { id: e.id, t: e.t, type: e.type } : bad());
-  const cr = d.cries.map(c => num(c.id) && num(c.t) && c.ctx && Array.isArray(c.guess) && c.guess.length === 6 && c.guess.every(g => NAME[g.reason] && num(g.p)) && (c.features === null || (Array.isArray(c.features) && c.features.length === 33 && c.features.every(num))) && (c.label === null || c.label === 'unknown' || NAME[c.label]) && Array.isArray(c.signs) && Array.isArray(c.ctx.signs) && ['feed', 'diaper', 'awake', 'feedR', 'wakeR', 'diaperR'].every(k => c.ctx[k] === null || num(c.ctx[k])) && (c.pts == null || (Array.isArray(c.pts) && c.pts.every(p => Array.isArray(p) && p.length === 3 && p.every(num)))) && list(c.first) && marks(c.bets) ? c : bad());
+  const cr = d.cries.map(c => num(c.id) && num(c.t) && c.ctx && Array.isArray(c.guess) && c.guess.length === 6 && c.guess.every(g => NAME[g.reason] && num(g.p)) && (c.features === null || (Array.isArray(c.features) && c.features.length === 33 && c.features.every(num))) && (c.label === null || c.label === 'unknown' || NAME[c.label]) && Array.isArray(c.signs) && Array.isArray(c.ctx.signs) && ['feed', 'diaper', 'awake', 'feedR', 'wakeR', 'diaperR'].every(k => c.ctx[k] === null || num(c.ctx[k])) && (c.ctx.hour == null || (num(c.ctx.hour) && c.ctx.hour >= 0 && c.ctx.hour < 24)) && (c.pts == null || (Array.isArray(c.pts) && c.pts.every(p => Array.isArray(p) && p.length === 3 && p.every(num)))) && list(c.first) && marks(c.bets) ? c : bad());
   return { ev, cr, set: { name: String(d.settings?.name || '').slice(0, 12), birth: /^\d{4}-\d\d-\d\d$/.test(d.settings?.birth) ? d.settings.birth : '', keep: d.settings?.keep !== false } };
 }
 $('#file').onchange = async e => {

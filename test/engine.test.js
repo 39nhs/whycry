@@ -33,6 +33,11 @@ const cases = [
 for (const [n, ev, a, s, want] of cases) { const r = top(ev, a, s); ok(`${n}: ${show(r)}`, r[0].reason === want && Math.abs(r.reduce((q, x) => q + x.p, 0) - 1) < 1e-9); }
 console.log('기록 전혀 없음:', show(top([], null, [])));
 
+{ // 하루 중 시각: 새벽엔 배고픔, 저녁엔 안아줘 쪽으로 조금. 시각이 없는 예전 기록도 그대로 센다
+  const at = h => { const d = new Date(now); d.setHours(h, 0, 0, 0); const r = E.predict(E.learn([], now), E.context([], +d, 2, []), null), o = {}; r.forEach(x => o[x.reason] = x.p); return o; }, a = at(4), b = at(19);
+  ok(`새벽 4시 배고픔 ${Math.round(a.hungry * 100)} 안아줘 ${Math.round(a.cuddle * 100)}, 저녁 7시 ${Math.round(b.hungry * 100)} ${Math.round(b.cuddle * 100)}`, a.hungry > b.hungry && b.cuddle > a.cuddle && b.cuddle > b.hungry && a.hungry - b.hungry < .2);
+  const c = E.context([], now, 2, []); delete c.hour; ok('시각 없는 예전 기록', E.learn([{ t: now, label: 'sleepy', features: null, ctx: c }], now).W.slow.flat().every(w => [...(w.length ? w : [w])].every(Number.isFinite)));
+}
 { // 덜 흔들리기: 기록 하나에 조금, 스무 번이면 확실히
   const mk = t => [{ type: 'feed', t: t - 2 * H }, { type: 'wake', t: t - 1.2 * H }, { type: 'diaper', t: t - H }], c = E.context(mk(now), now, 2, []);
   const P = n => E.predict(E.learn([...Array(n)].map((_, i) => { const t = now - (n - i) * 5 * H; return { t, label: 'sleepy', features: null, ctx: E.context(mk(t), t, 2, []) }; }), now), c, null).find(x => x.reason === 'sleepy').p * 100;
