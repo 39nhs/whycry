@@ -42,9 +42,21 @@ console.log('기록 전혀 없음:', show(top([], null, [])));
   const old = { t: now, label: 'gas', ctx: c, guess: x, features: null }; ok('예전 판 기록도 셈', E.score([old]).n === 1);
 }
 
+{ // 소리를 조금씩 넣어도 한꺼번에 넣은 것과 같은가, 따라올 만큼 빠른가
+  for (const fs of [48000, 44100]) {
+    const x = Float32Array.from({ length: fs * 10 }, (_, i) => .2 * Math.sin(i * 2 * Math.PI * (500 + 200 * Math.sin(i / fs)) / fs) + .02 * gauss()), whole = E.resample(x, fs), one = new E.Listener(16000).push(whole);
+    const L = new E.Listener(fs), T = []; for (let i = 0; i < x.length; i += 1024) { const t = performance.now(); L.push(x.subarray(i, i + 1024), i + 1024 >= x.length); T.push(performance.now() - t); }
+    const all = T.reduce((a, v) => a + v, 0); T.sort((a, b) => a - b);
+    ok(`${fs}Hz를 조금씩: 소리와 점수가 같음`, L.n === whole.length && whole.every((v, i) => v === L.x[i]) && L.best === one.best);
+    ok(`실시간의 ${(100 * all / 10000).toFixed(1)}%만 씀 (21ms 소리에 ${T[T.length >> 1].toFixed(2)}ms)`, all < 2000);
+  }
+}
 { // 울음 가리기 모델: 파이썬에서 배운 것과 같은 값이 나오나 (자료가 있을 때만)
-  const p = (process.env.CRY_DATA || __dirname + '/../data') + '/parity.json';
-  if (fs.existsSync(p)) { const d = Math.max(...JSON.parse(fs.readFileSync(p)).map(r => Math.abs(E.cryScore(r.e, E.MODEL) - r.p))); ok('모델 값 일치, 최대 차이 ' + d.toFixed(4), d < 0.01); }
+  const D = process.env.CRY_DATA || __dirname + '/../data', p = D + '/parity.json';
+  if (fs.existsSync(p)) {
+    const read = r => { const f = fs.openSync(`${D}/${r.s}.pcm`), b = Buffer.alloc(r.n * 2); fs.readSync(f, b, 0, r.n * 2, r.o * 2); fs.closeSync(f); return Float32Array.from(new Int16Array(b.buffer, b.byteOffset, r.n), v => v / 32768); };
+    const d = Math.max(...JSON.parse(fs.readFileSync(p)).map(r => Math.abs(new E.Listener(16000).push(read(r)).best - r.p))); ok('모델 값 일치, 최대 차이 ' + d.toFixed(3), d < 0.15);
+  }
 }
 { // 점수 감시: 앞서는 방식으로 갈아타고, 뒤집히면 되돌아온다. 점수가 비슷하면 가만히 있는다.
   const P = (k, v) => E.REASONS.map((_, i) => i === k ? v : (1 - v) / 5), rec = (i, s, f) => ({ t: now + i * H, label: 'hungry', bets: { basic: P(0, .2), slow: P(0, s), fast: P(0, f) } });

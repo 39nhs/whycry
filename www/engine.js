@@ -8,23 +8,35 @@ const MODEL = typeof module !== 'undefined' && module.exports ? require('./model
 
 /* ---------- 소리 ---------- */
 
-function resample(x, from) {
-  if (from === FS) return Float32Array.from(x);
-  // 저역 통과(창 씌운 sinc) 뒤 다시 뽑기. 높은 소리가 접혀 내려오는 것을 막는다.
-  const ratio = from / FS, cut = Math.min(1, FS / from) * 0.94, half = Math.ceil(12 * Math.max(1, ratio));
-  const out = new Float32Array(Math.floor(x.length / ratio));
-  for (let i = 0; i < out.length; i++) {
-    const c = i * ratio, a = Math.max(0, Math.ceil(c - half)), b = Math.min(x.length - 1, Math.floor(c + half));
-    let s = 0, w = 0;
-    for (let j = a; j <= b; j++) {
-      const d = j - c, p = Math.PI * d * cut;
-      const k = (Math.abs(p) < 1e-9 ? 1 : Math.sin(p) / p) * (0.5 + 0.5 * Math.cos(Math.PI * d / (half + 1)));
-      s += x[j] * k; w += k;
+/* 저역 통과(창 씌운 sinc) 뒤 다시 뽑기. 높은 소리가 접혀 내려오는 것을 막는다.
+   소리가 들어오는 대로 조금씩 바꿀 수 있고, 곱할 값은 한 번만 계산해 두고 다시 쓴다. */
+class Resampler {
+  constructor(from) { this.from = from; this.ratio = from / FS; this.half = Math.ceil(12 * Math.max(1, this.ratio)); this.cut = Math.min(1, FS / from) * 0.94; this.ker = new Map(); this.buf = new Float32Array(0); this.base = 0; this.i = 0; }
+  kernel(c, a) {      // 자리(소수 부분)가 같으면 곱할 값도 같다
+    const k = Math.round((c - a) * 1e6); let w = this.ker.get(k);
+    if (!w) {
+      w = new Float64Array(2 * this.half + 1);
+      for (let j = 0; j < w.length; j++) { const d = a + j - c, p = Math.PI * d * this.cut; w[j] = Math.abs(d) > this.half + 1e-9 ? 0 : (Math.abs(p) < 1e-9 ? 1 : Math.sin(p) / p) * (0.5 + 0.5 * Math.cos(Math.PI * d / (this.half + 1))); }
+      if (this.ker.size < 2000) this.ker.set(k, w);
     }
-    out[i] = w ? s / w : 0;
+    return w;
   }
-  return out;
+  push(x, last) {
+    if (this.from === FS) return Float32Array.from(x);
+    const b = new Float32Array(this.buf.length + x.length); b.set(this.buf); b.set(x, this.buf.length);
+    const end = this.base + b.length, out = [], total = Math.floor(end / this.ratio);
+    for (;; this.i++) {
+      const c = this.i * this.ratio, a = Math.ceil(c - this.half - 1e-9);
+      if (last ? this.i >= total : a + 2 * this.half >= end) break;
+      const w = this.kernel(c, a); let v = 0, n = 0;
+      for (let j = 0; j < w.length; j++) { const q = a + j - this.base; if (q >= 0 && q < b.length) { v += b[q] * w[j]; n += w[j]; } }
+      out.push(n ? v / n : 0);
+    }
+    const keep = Math.min(b.length, Math.max(0, Math.ceil(this.i * this.ratio - this.half - 1) - this.base)); this.buf = b.slice(keep); this.base += keep;
+    return Float32Array.from(out);
+  }
 }
+const resample = (x, from) => new Resampler(from).push(x, true);
 
 const hann = Float64Array.from({ length: N }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N));
 const cosT = Float64Array.from({ length: N / 2 }, (_, i) => Math.cos(2 * Math.PI * i / N));
@@ -64,21 +76,19 @@ const bank = (from, to, count) => {
 };
 const melBank = bank(100, 7800, BANDS);
 // 인식 모델은 3.7kHz 아래만 본다. 녹음기마다 다른 높은 쪽을 보면 울음이 아니라 녹음기를 외운다.
-const EB = 18, lowBank = bank(200, 3700, EB);
+const NB = 28, netBank = bank(200, 3700, NB);
 
 /* 음높이: 정규화 자기상관. 한 옥타브 낮게 잡는 실수를 막으려고 충분히 높은 첫 봉우리를 고른다. */
 function pitch(frame) {
-  const lo = Math.floor(FS / F0_MAX), hi = Math.ceil(FS / F0_MIN), r = new Float64Array(hi + 2);
+  const lo = Math.floor(FS / F0_MAX), hi = Math.ceil(FS / F0_MIN), r = new Float64Array(hi + 2), x = new Float64Array(N), sq = new Float64Array(N + 1);
   let mean = 0;
   for (let i = 0; i < N; i++) mean += frame[i];
   mean /= N;
+  for (let i = 0; i < N; i++) { x[i] = frame[i] - mean; sq[i + 1] = sq[i] + x[i] * x[i]; }
   for (let lag = lo - 1; lag <= hi + 1; lag++) {
-    let s = 0, a = 0, b = 0;
-    for (let i = 0; i + lag < N; i++) {
-      const u = frame[i] - mean, v = frame[i + lag] - mean;
-      s += u * v; a += u * u; b += v * v;
-    }
-    r[lag] = a && b ? s / Math.sqrt(a * b) : 0;
+    let s = 0; const a = sq[N - lag], b = sq[N] - sq[lag];
+    for (let i = 0; i + lag < N; i++) s += x[i] * x[i + lag];
+    r[lag] = a > 0 && b > 0 ? s / Math.sqrt(a * b) : 0;
   }
   const peaks = [];
   for (let l = lo; l <= hi; l++) if (r[l] > r[l - 1] && r[l] >= r[l + 1] && r[l] > 0.3) peaks.push(l);
@@ -93,20 +103,62 @@ const quant = (a, q) => { if (!a.length) return 0; const s = [...a].sort((x, y) 
 const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0;
 const sd = a => { const m = avg(a); return Math.sqrt(avg(a.map(v => (v - m) ** 2))); };
 
-/* 요약값 -> 울음일 점수(0~1) */
-function cryScore(e, M) {
-  const z = e.map((v, i) => clamp((clamp(v, -20, 20) - M.mean[i]) / M.sd[i], -5, 5));
-  return avg(M.nets.map(n => sig(n.d + n.a.reduce((s, w, j) => s + n.c[j] * Math.max(0, n.b[j] + dot(w, z)), 0))));
+/* ---------- 울음 가리기: 소리가 들어오는 대로 도는 작은 신경망 ---------- */
+/* 숫자 풀기: 정수로 줄여 둔 값 × 줄마다의 배율 */
+function unpack(M) {
+  if (M.L) return M.L;
+  const L = {};
+  for (const [k, v] of Object.entries(M.w)) {
+    const raw = typeof atob === 'function' ? atob(v.q) : Buffer.from(v.q, 'base64').toString('latin1'), n = v.s.length, row = raw.length / n, w = new Float32Array(raw.length);
+    for (let i = 0; i < raw.length; i++) w[i] = (raw.charCodeAt(i) << 24 >> 24) * v.s[Math.floor(i / row)];
+    L[k] = { w, b: Float32Array.from(v.b), row };
+  }
+  Object.defineProperty(M, 'L', { value: L }); return L;
 }
-/* 배울 때와 같게 5초씩 잘라 가장 울음 같은 쪽을 쓴다. */
-function hearCry(x, M) {
-  let best = 0; const L = 5 * FS;
-  for (let a = 0; a < x.length && (a === 0 || x.length - a >= L * 0.8); a += L) { const e = embed(x.subarray(a, a + L)); if (e) best = Math.max(best, cryScore(e, M)); }
-  return best;
+/* 16ms마다 한 칸씩 넣고, 32ms마다 울음 점수를 하나 낸다. 앞에 나온 소리만 보므로 기다릴 것이 없다. */
+class CryNet {
+  constructor(M) {
+    this.L = unpack(M); this.c1 = this.L.a.b.length; this.c2 = this.L.b.b.length; this.c = this.L.c.b.length; this.dil = M.dil; this.n = 0; this.ref = -Infinity;
+    this.x = Array.from({ length: 5 }, () => new Float32Array(NB + 4)); this.a = Array.from({ length: 3 }, () => new Float32Array(this.c1 * 16)); this.h = this.dil.map(d => Array.from({ length: 4 * d + 1 }, () => new Float32Array(this.c)));
+    this.top = M.top; this.win = new Float32Array(M.win).fill(-8); this.k = 0; this.score = -8;
+  }
+  push(m) {           // m: 로그 세기 28칸. 점수가 새로 나오면 true
+    let e = 0; for (const v of m) e += Math.exp(v); e = Math.log(e);
+    this.ref = Math.max(e, this.ref - 0.01); const t = this.n++, x = this.x[t % 5];
+    for (let b = 0; b < NB; b++) x[b + 2] = (Math.max(-10, Math.min(0, m[b] - this.ref)) + 5) / 3;
+    if (t % 2) return false;
+    const u = t / 2, { a: A, b: B, c: C, o: O } = this.L, { c1, c2, c } = this, y = this.a[u % 3];
+    for (let q = 0; q < c1; q++) for (let f = 0; f < 14; f++) { let v = A.b[q]; for (let i = 0; i < 5; i++) { const r = this.x[(t + 1 + i) % 5], w = q * 25 + i * 5, g = 2 * f; v += A.w[w] * r[g] + A.w[w + 1] * r[g + 1] + A.w[w + 2] * r[g + 2] + A.w[w + 3] * r[g + 3] + A.w[w + 4] * r[g + 4]; } y[q * 16 + f + 1] = v > 0 ? v : 0; }
+    const z = new Float32Array(c2 * 7);
+    for (let q = 0; q < c2; q++) for (let f = 0; f < 7; f++) { let v = B.b[q]; for (let p = 0; p < c1; p++) for (let i = 0; i < 3; i++) { const r = this.a[(u + 1 + i) % 3], w = (q * c1 + p) * 9 + i * 3, g = p * 16 + 2 * f; v += B.w[w] * r[g] + B.w[w + 1] * r[g + 1] + B.w[w + 2] * r[g + 2]; } z[q * 7 + f] = v > 0 ? v : 0; }
+    let v = new Float32Array(c); const lin = (P, i, o, relu) => { for (let q = 0; q < o.length; q++) { let s = P.b[q]; const w = q * i.length; for (let p = 0; p < i.length; p++) s += P.w[w + p] * i[p]; o[q] = relu && s < 0 ? 0 : s; } };
+    lin(C, z, v, true);
+    this.dil.forEach((d, j) => {
+      const H = this.h[j], n = H.length, D = this.L['d' + j], P = this.L['p' + j], g = new Float32Array(c), o = new Float32Array(c); H[u % n].set(v);
+      for (let q = 0; q < c; q++) { let s = D.b[q]; for (let i = 0; i < 5; i++) s += D.w[q * 5 + i] * H[(u + n - (4 - i) * d) % n][q]; g[q] = s > 0 ? s : 0; }
+      lin(P, g, o, false); for (let q = 0; q < c; q++) o[q] += v[q]; v = o;
+    });
+    let s = O.b[0]; for (let q = 0; q < c; q++) if (v[q] > 0) s += O.w[q] * v[q];
+    this.win[u % this.win.length] = this.last = Math.max(-8, Math.min(8, s));
+    if (u % 4 === 0) { const w = Float32Array.from(this.win).sort(); let r = 0; for (let i = w.length - this.top; i < w.length; i++) r += w[i]; this.score = r / this.top; }
+    return true;
+  }
 }
+/* 마이크 소리를 조금씩 받아 16kHz로 바꾸면서 바로 듣는다. best: 지금까지 가장 울음 같았던 점수, at: 울음이라고 처음 안 때(초) */
+class Listener {
+  constructor(from, M = MODEL, max = 12) { this.M = M; this.r = new Resampler(from); this.x = new Float32Array(max * FS); this.n = 0; this.i = 0; this.net = M && new CryNet(M); this.best = -8; this.at = null; }
+  get sound() { return this.x.subarray(0, this.n); }
+  get seconds() { return this.n / FS; }
+  push(chunk, last) {
+    let y = this.r.push(chunk, last); y = y.subarray(0, this.x.length - this.n); this.x.set(y, this.n); this.n += y.length;
+    if (this.net) for (; this.i + N <= this.n; this.i += HOP) if (this.net.push(netMel(this.x.subarray(this.i, this.i + N))) && this.net.score > this.best) { this.best = this.net.score; if (this.at === null && this.best > this.M.t) this.at = (this.i + N) / FS; }
+    return this;
+  }
+}
+function netMel(f) { const ps = powerSpectrum(f), m = new Float32Array(NB); for (let b = 0; b < NB; b++) { let v = 1e-9; for (const [k, g] of netBank[b]) v += ps[k] * g; m[b] = Math.log(v); } return m; }
 
-/* 녹음 하나 -> 특징값. x는 16kHz 단일 채널. M이 없으면 울음인지는 간단한 규칙으로만 본다. */
-function analyze(x, M = MODEL) {
+/* 녹음 하나 -> 특징값. x는 16kHz 단일 채널. M이 없으면 울음인지는 간단한 규칙으로만 본다. best는 듣는 동안 이미 잰 점수. */
+function analyze(x, M = MODEL, best) {
   const frames = [];
   for (let i = 0; i + N <= x.length; i += HOP) {
     const f = x.subarray(i, i + N);
@@ -142,7 +194,7 @@ function analyze(x, M = MODEL) {
   const f0s = v.map(f => Math.log2(f.f0)), f0med = quant(f0s, 0.5);
   const voicedSec = v.length * sec, share = v.length / Math.max(1, on.length);
   const base = { version: FEATURE_VERSION, seconds: x.length / FS, f0: v.length ? 2 ** f0med : 0, voicedSec };
-  if (M) { base.cryScore = +hearCry(x, M).toFixed(3); if (base.cryScore < M.t) return { ...base, isCry: false, why: 'other' }; }
+  if (M) { base.cryScore = +(best ?? new Listener(FS, M, base.seconds + 1).push(x).best).toFixed(3); if (base.cryScore <= M.t) return { ...base, isCry: false, why: 'other' }; }
   if (voicedSec < (M ? 0.3 : 0.6) || (!M && share < 0.3)) return { ...base, isCry: false, why: 'noise' };
   if (2 ** f0med < 240) return { ...base, isCry: false, why: 'adult' };
 
@@ -170,26 +222,6 @@ function analyze(x, M = MODEL) {
     ...Array.from({ length: 6 }, (_, q) => sd(C(q))),
   ].map(n => Number.isFinite(n) ? +n.toFixed(5) : 0);
   return { ...base, isCry: true, features, bursts: cry.length, burstSec: quant(dur, 0.5) };
-}
-
-/* 인식 모델에 넣는 요약값. 소리 크기에는 영향을 받지 않는다. */
-function embed(x) {
-  const fr = [];
-  for (let i = 0; i + N <= x.length; i += HOP) {
-    const f = x.subarray(i, i + N), ps = powerSpectrum(f);
-    const m = lowBank.map(w => { let v = 1e-9; for (const [k, g] of w) v += ps[k] * g; return v; });
-    fr.push({ i, db: 10 * Math.log10(m.reduce((p, q) => p + q, 0)), m: m.map(Math.log) });
-  }
-  const top = quant(fr.map(f => f.db), 0.95), all = fr.map(f => f.db - top), thr = Math.max(-25, quant(all, 0.05) + 3), on = fr.filter((f, i) => all[i] > thr);
-  if (on.length < 4) return null;
-  for (const f of on) { const c = avg(f.m); f.c = f.m.map(v => v - c); }
-  const v = [], pit = on.filter((_, i) => i % 2 === 0).map(f => pitch(x.subarray(f.i, f.i + N))), vo = pit.filter(p => p.clarity > 0.55), lf = vo.map(p => Math.log2(p.f0));
-  for (let b = 0; b < EB; b++) { const c = on.map(f => f.c[b]); v.push(avg(c), sd(c)); }
-  for (let b = 0; b < EB; b++) { let d = 0, n = 0; for (let i = 1; i < on.length; i++) if (on[i].i - on[i - 1].i === HOP) { d += Math.abs(on[i].c[b] - on[i - 1].c[b]); n++; } v.push(n ? d / n : 0); }
-  let runs = 1; for (let i = 1; i < on.length; i++) if (on[i].i - on[i - 1].i > HOP * 4) runs++;
-  v.push(vo.length / pit.length, avg(pit.map(p => p.clarity)), lf.length ? quant(lf, 0.5) : 8, quant(lf, 0.75) - quant(lf, 0.25), vo.filter(p => p.f0 > 250 && p.f0 < 750).length / pit.length, vo.filter(p => p.f0 >= 750).length / pit.length,
-    on.length / fr.length, sd(on.map(f => f.db)), Math.log(on.length / runs), Math.log(runs));
-  return v.map(n => Number.isFinite(n) ? n : 0);
 }
 
 /* ---------- 이유 추측 ---------- */
@@ -372,6 +404,6 @@ function score(cries) {
   return { n: d.length, hit, hit2, common, counts: cnt };
 }
 
-const api = { FS, REASONS, SIGNS, FEATURE_VERSION, resample, analyze, embed, cryScore, hearCry, MODEL, pitch, rmsDb, rhythm, context, learn, bets, predict, watch, METHODS, score, N };
+const api = { FS, REASONS, SIGNS, FEATURE_VERSION, resample, Resampler, Listener, CryNet, netMel, analyze, MODEL, pitch, rmsDb, rhythm, context, learn, bets, predict, watch, METHODS, score, N, HOP, bank, powerSpectrum, quant, avg, sd };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Engine = api;
 })(typeof self !== 'undefined' ? self : this);

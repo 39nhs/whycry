@@ -1,4 +1,4 @@
-# 모든 녹음을 16kHz 한 채널로 바꿔 한 파일에 모은다: python -I pack.py esc|donate|enes|pain
+# 모든 녹음을 16kHz 한 채널로 바꿔 한 파일에 모은다: python -I pack.py esc|donate|enes|pain|speech|fsd
 import sys,os,io,re,json,zipfile,csv,struct,wave
 import numpy as np
 from scipy.signal import resample_poly
@@ -37,6 +37,11 @@ def items():
         for n in z.namelist():
             m=re.search(r'BabyCries/(\d+)_(\d*)_([PB])_(C\d+)_(\d+)\.wav$',n)
             if m and '__MACOSX' not in n: yield z.read(n),dict(set='pain',g=m[1],y=m[3],c=m[4],hz=int(m[5]),name=n)
+    if W=='fsd':   # 올린 사람(g)이 같으면 같은 묶음으로 본다. id는 Freesound 번호라 ESC-50과 겹치는지 알 수 있다
+        P=json.load(open(R+'/fsd/pick.json')); I={sp:json.load(open(R+f'/fsd/{sp}info.json',encoding='utf8')) for sp in ('dev','eval')}
+        for k,(L,_) in P.items():
+            sp,i=k.split('/'); v=I[sp][i]; f=R+'/fsd/wav/'+k.replace('/','_')+'.wav'
+            if os.path.exists(f): yield open(f,'rb').read(),dict(set='fsd',id=i,g=v['uploader'],labels=L,words=(v['title']+' '+' '.join(v['tags'])).lower())
 def speech():   # 말소리와 그것을 높인 소리(아기에게 말할 때처럼)
     for n in sorted(os.listdir(R+'/tts')):
         x=rawwav(open(R+'/tts/'+n,'rb').read())/32768

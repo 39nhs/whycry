@@ -1,19 +1,26 @@
-import json,sys,numpy as np; sys.argv=['x']; sys.path.insert(0,__file__.rsplit('\\',1)[0].rsplit('/',1)[0])
-from detect import *
-print({g:int((K==g).sum()) for g in set(K)})
-def nets(A,Y,G,seeds=3):
-    sc=StandardScaler().fit(A); W=w(Y,G); rng=np.random.default_rng(0); i=rng.choice(len(A),size=12000,p=W/W.sum())
-    return sc,[MLPClassifier((16,),alpha=2.0,max_iter=35,random_state=q).fit(np.clip(sc.transform(A[i]),-5,5),Y[i]) for q in range(seeds)]
-def run(M,Z): return np.mean([m.predict_proba(np.clip(M[0].transform(Z),-5,5))[:,1] for m in M[1]],0)
-from joblib import Parallel,delayed
-tr=lambda m:nets(*aug(X[m],y[m],K[m]))
-ks=[(k,o) for o in (None,'donate','enes') for k in range(5)]
-Ms=Parallel(8)(delayed(lambda m:run(tr(m),X))((fold!=k)&(S!=o)) for k,o in ks); full=tr(np.ones(len(y),bool))
-P={o:np.zeros(len(y)) for o in (None,'donate','enes')}
-for (k,o),p in zip(ks,Ms): P[o][fold==k]=p[fold==k]
-neg=K=='생활소리'; p=P[None]
-for f in (.03,.05,.08,.12):
-    t=np.quantile(p[neg],1-f); print(f'헛알림 {f:.0%} 기준 {t:.2f}:',' '.join(f'{g} {np.mean(p[K==g]>t):.0%}' for g in ('ESC울음','donate','enes')),'| 말소리(안 배운 목소리)를 울음으로',f"{np.mean(p[K=='speech']>t):.0%}",'| 처음 보는 녹음 모음:',' '.join(f'{o} {np.mean(P[o][S==o]>np.quantile(P[o][neg],1-f)):.0%}' for o in ('donate','enes')))
-t=float(np.quantile(p[neg],.88)); sc,ms=full; r=lambda a,n=4:np.round(a,n).tolist()
-json.dump(dict(t=round(t,3),mean=r(sc.mean_),sd=r(sc.scale_),nets=[dict(a=r(m.coefs_[0].T,3),b=r(m.intercepts_[0],3),c=r(m.coefs_[1][:,0],3),d=round(float(m.intercepts_[1][0]),3)) for m in ms]),open(R+'/model.json','w'))
-json.dump([dict(e=X[i].tolist(),p=float(v)) for i,v in zip(range(0,len(y),97),run(full,X[::97]))],open(R+'/parity.json','w'))
+# 배운 신경망을 앱이 읽는 www/model.js로: python export.py <이름> <기준 점수 t> [나갈 파일]
+# 정규화(BatchNorm)를 가중치에 녹이고, 가중치를 줄마다 8비트 정수로 줄인다. 앱 계산과 견줄 값은 data/parity.json에 적는다.
+import sys,os,json,base64
+import numpy as np, torch
+sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import net as N
+name,t=sys.argv[1],float(sys.argv[2]); out=(sys.argv+[''])[3] or os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','www','model.js')
+n=N.Net(); n.load_state_dict(torch.load(f'{N.R}/net/{name}.pt')); n.eval(); W={}
+def put(k,c,bn=None):
+    w=c.weight.detach().numpy().astype(float); b=c.bias.detach().numpy().astype(float) if c.bias is not None else np.zeros(len(w))
+    if bn: g=(bn.weight/(bn.running_var+bn.eps).sqrt()).detach().numpy(); w=w*g.reshape(-1,*[1]*(w.ndim-1)); b=b*g+(bn.bias-bn.running_mean*torch.from_numpy(g)).detach().numpy()
+    r=w.reshape(len(w),-1); s=np.abs(r).max(1)/127+1e-12; q=np.round(r/s[:,None]).astype(np.int8)
+    W[k]=dict(q=base64.b64encode(q.tobytes()).decode(),s=[float(f'{v:.5g}') for v in s],b=[float(f'{v:.5g}') for v in b])
+put('a',n.a,n.na); put('b',n.b,n.nb); put('c',n.c,n.nc); put('o',n.o); dil=[]
+for i,b in enumerate(n.bl): put(f'd{i}',b.a,b.na); put(f'p{i}',b.b,b.nb); dil.append(b.a.dilation[0])
+M=dict(t=t,win=N.WIN,top=N.TOP,dil=dil,w=W)
+open(out,'w',encoding='utf8',newline='\n').write('''/* 울음인지 가리는 작은 신경망(실시간, 숫자 만 개쯤). 녹음이 아니라 배운 숫자만 들어 있다.
+   이 파일은 MIT가 아니라 CC BY-NC 3.0(비상업)이다. 배운 자료와 조건은 NOTICE.md, 만드는 법은 README.md.
+   Contains information from donateacry-corpus, which is made available here under the Open Database License (ODbL). */'''+'\nconst CRY_MODEL = '+json.dumps(M,separators=(',',':'))+';\nif (typeof module !== \'undefined\' && module.exports) module.exports = CRY_MODEL;\n')
+P=[]
+for s,ids in (('esc',range(0,2000,97)),('donate',range(0,457,37)),('pain',range(0,78,9))):
+    A,L=N.load([s])
+    for i in ids:
+        if i>=len(L): continue
+        m=L[i]; x=torch.from_numpy(A[m['fo']:m['fo']+min(m['fn'],622)].astype(np.float32))[None]
+        with torch.no_grad(): P.append(dict(s=s,o=m['o'],n=min(m['n'],512+621*256),p=float(N.running(n(N.norm(x))[0].numpy()).max())))
+json.dump(P,open(N.R+'/parity.json','w')); print('저장',out,os.path.getsize(out),'바이트')

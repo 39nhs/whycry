@@ -17,13 +17,19 @@
 - https://github.com/gveres/donateacry-corpus (정리본: A. N. Rizal, J. Jan, L. Dürlich, S. Chen, KTH)
 - 모음은 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/), 개별 내용은 [DbCL 1.0](https://opendatacommons.org/licenses/dbcl/1-0/)
 - Contains information from donateacry-corpus, which is made available here under the Open Database License (ODbL).
-- 자료를 가공한 방법은 `tools/pack.py`, `tools/feat.js`, `tools/detect.py`, `tools/export.py`에 전부 있다 (ODbL 4.6조 b)
+- 자료를 가공한 방법은 `tools/pack.py`, `tools/mel.py`, `tools/net.py`, `tools/export.py`에 전부 있다 (ODbL 4.6조 b)
 
 ### ESC-50: Dataset for Environmental Sound Classification
 - K. J. Piczak. "ESC: Dataset for Environmental Sound Classification". Proceedings of the 23rd Annual ACM Conference on Multimedia, Brisbane, 2015. https://doi.org/10.1145/2733373.2806390
 - https://github.com/karolpiczak/ESC-50, [CC BY-NC 3.0](https://creativecommons.org/licenses/by-nc/3.0/)
 - 녹음마다의 원작자와 조건은 그 저장소의 `LICENSE` 파일에 있다
-- 바꾼 점: 16kHz로 바꾸고 요약값을 뽑아 신경망을 가르침
+- 바꾼 점: 16kHz로 바꾸고 소리 세기 그림(로그 멜)을 뽑아 신경망을 가르침
+
+### FSD50K (저작권을 푼 CC0 녹음만)
+- E. Fonseca, X. Favory, J. Pons, F. Font, X. Serra. "FSD50K: An Open Dataset of Human-Labeled Sound Events". IEEE/ACM Transactions on Audio, Speech, and Language Processing 30, 829-852 (2022). https://arxiv.org/abs/2010.00475
+- https://zenodo.org/records/4060432, 모음과 분류표는 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). 받은 곳은 사본 https://huggingface.co/datasets/Fhrozen/FSD50k
+- 녹음은 Freesound에 올라온 것이고 저마다 조건이 다르다. 그중 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)으로 표시된 3,847개만 골라 받았다
+- 바꾼 점: 16kHz로 바꾸고 소리 세기 그림을 뽑아 신경망을 가르침. 우는 낱말이 붙은 다른 분류의 녹음은 뺐다
 
 ### EnesBabyCries1
 - M. Lockhart-Bouron, A. Anikin, K. Pisanski, S. Corvin, C. Cornec, L. Papet, F. Levréro, C. Fauchon, H. Patural, D. Reby, N. Mathevon. "Infant cries convey both stable and dynamic information about age and identity". Communications Psychology 1, 26 (2023). https://doi.org/10.1038/s44271-023-00022-z

@@ -10,7 +10,7 @@ const DO = { hungry: '먹여 봐', sleepy: '재워 봐', gas: '트림시켜 봐'
 const DID = { hungry: '먹이기', sleepy: '재우기', gas: '트림', diaper: '기저귀', cuddle: '안아주기', hurt: '몸 살펴보기' };
 const METHOD = { basic: '개월 수 기준만', slow: '천천히 배우기', fast: '빨리 배우기', sound: '소리도 듣기' };
 const EV = { feed: '먹음', sleep: '잠듦', wake: '깸', diaper: '기저귀' };
-const LISTEN = 10;
+const LISTEN = 10, ENOUGH = 6;   // 길게는 10초, 울음인 걸 알았으면 6초까지만 듣는다
 
 /* ---------- 저장: 이 기기 안의 IndexedDB만 쓴다 ---------- */
 let db, S = { name: '', birth: '', keep: true }, events = [], cries = [], model = null, activeId = null, logDays = 7;
@@ -91,7 +91,7 @@ async function changed() { for (const c of cries) if (!c.label && Date.now() - c
 let rec = null;
 async function startRec() {
   if (rec) return stopRec();
-  const r = rec = { chunks: [], n: 0, pts: [] }; dock();
+  const r = rec = { pts: [], end: LISTEN }; dock();
   // 마이크를 켜는 사이에 화면을 옮기거나 나갔으면 여기서 멈추고 마이크를 끈다.
   const gone = () => { if (rec === r) return false; r.stream?.getTracks().forEach(t => t.stop()); if (r.ac && r.ac.state !== 'closed') r.ac.close(); return true; };
   try {
@@ -101,13 +101,13 @@ async function startRec() {
     if (gone()) return;
     const node = new AudioWorkletNode(ac, 'rec'), mute = ac.createGain(); mute.gain.value = 0;
     ac.createMediaStreamSource(r.stream).connect(node).connect(mute).connect(ac.destination);
-    let next = 0; r.fs = ac.sampleRate; r.tail = new Float32Array(Math.ceil(r.fs * .045));
+    let next = .05; r.ear = new E.Listener(ac.sampleRate); r.fs = ac.sampleRate;
     node.port.onmessage = ({ data }) => {
       if (rec !== r || r.done) return;
-      r.chunks.push(data); r.n += data.length; r.tail.copyWithin(0, data.length); r.tail.set(data.subarray(-r.tail.length), Math.max(0, r.tail.length - data.length));
-      const s = r.n / r.fs;
-      if (s >= next) { next = s + .05; const y = E.resample(r.tail, r.fs).subarray(0, E.N), p = E.pitch(y), d = E.rmsDb(y); r.pts.push([+(s / LISTEN).toFixed(3), p.clarity > .55 && p.f0 >= 200 && d > -50 ? Math.round(p.f0) : 0, Math.round(d)]); live(r, s); }
-      if (s >= LISTEN) stopRec();
+      // 들어오는 대로 16kHz로 바꾸고 울음인지 바로 가린다. 다 듣고 나서 몰아 하지 않는다.
+      const ear = r.ear.push(data), s = ear.seconds;
+      if (s >= next) { next = s + .05; const y = ear.sound.subarray(-E.N), p = E.pitch(y), d = E.rmsDb(y); r.pts.push([+(s / LISTEN).toFixed(3), p.clarity > .55 && p.f0 >= 200 && d > -50 ? Math.round(p.f0) : 0, Math.round(d)]); r.loud = Math.max(r.loud ?? -99, d); if (ear.at !== null && r.loud > -50 && !r.sure) { r.sure = true; r.end = Math.min(LISTEN, Math.max(ENOUGH, s + 2)); } live(r, s); }
+      if (s >= r.end) stopRec();
     };
   } catch (e) {
     if (gone()) return;
@@ -116,10 +116,13 @@ async function startRec() {
   }
   activeId = null; page('now'); render(); scrollTo(0, 0);
 }
+const HEAR = ['울음소리가 들리게 가까이 대줘', '울음인지는 듣는 동안 바로 알려줄게. 길어도 10초야.'];
 function live(r, s) {
-  const text = `${s < 2 ? '듣는 중' : '그만 듣고 추측'} (${Math.max(0, Math.ceil(LISTEN - s))}초)`; if ($('#recText').textContent !== text) $('#recText').textContent = text;
-  $('#rec').style.setProperty('--p', Math.min(1, s / LISTEN));
-  const c = $('#live'); if (c) trace(c, r.pts);
+  const text = `${s < 2 ? '듣는 중' : '그만 듣고 추측'} (${Math.max(0, Math.ceil(r.end - s))}초)`; if ($('#recText').textContent !== text) $('#recText').textContent = text;
+  $('#rec').style.setProperty('--p', Math.min(1, s / r.end));
+  const c = $('#live'); if (!c) return; trace(c, r.pts);
+  const say = r.sure ? ['아기 울음으로 들려', '조금만 더 듣고 추측할게.'] : s < 4 ? HEAR : r.loud < -45 ? ['소리가 너무 작아', '아기 쪽으로 더 가까이 대줘.'] : ['아직 울음으로는 안 들려', '조금 더 들어볼게.'];
+  if ($('#hear').textContent !== say[0]) { $('#hear').textContent = say[0]; $('#hear2').textContent = say[1]; $('#hear').classList.toggle('sure', !!r.sure); }
 }
 function cleanRec() { if (!rec) return; rec.stream?.getTracks().forEach(t => t.stop()); rec.ac?.close(); rec = null; dock(); }
 /* 아래 단추: 듣는 중에는 옆 단추가 취소, 결과를 보는 중에는 작게 */
@@ -129,11 +132,10 @@ function dock() {
 }
 async function stopRec() {
   const r = rec; if (!r || r.done || !r.fs) return;
-  if (r.n / r.fs < 2) { cleanRec(); render(); return toast('너무 짧아. 2초 넘게 들려줘.'); }
+  if (r.ear.seconds < 2) { cleanRec(); render(); return toast('너무 짧아. 2초 넘게 들려줘.'); }
   r.done = true;
-  const all = new Float32Array(r.n); let o = 0; for (const c of r.chunks) { all.set(c, o); o += c.length; }
-  const pts = r.pts, fs = r.fs; cleanRec();
-  const x = E.resample(all, fs), a = E.analyze(x); await newCry(a, pts, x);
+  const { pts, ear } = r; ear.push(new Float32Array(0), true); cleanRec();
+  const x = ear.sound.slice(), a = E.analyze(x, undefined, ear.best); await newCry(a, pts, x);
 }
 let making = false;
 async function newCry(a, pts, x) {
@@ -257,7 +259,7 @@ function drawCare() {
 function drawNow() {
   drawCare(); dock(); const now = Date.now();
   const c = cries.find(x => x.id === activeId), A = $('#active'), wait = cries.filter(x => !x.label && x.id !== activeId && now - x.t < 2 * DAY).sort((a, b) => b.t - a.t);
-  if (rec) { if (!$('#live')) A.replaceChildren(h('div', { class: 'card' }, h('p', { class: 'answer' }, '울음소리가 들리게 가까이 대줘'), h('p', { class: 'dim' }, '10초를 듣고 추측해. 점이 찍히면 소리가 잡히는 거야.'), h('canvas', { id: 'live', class: 'trace', 'aria-hidden': 'true' }))); }
+  if (rec) { if (!$('#live')) A.replaceChildren(h('div', { class: 'card' }, h('p', { class: 'answer', id: 'hear', 'aria-live': 'polite' }, HEAR[0]), h('p', { class: 'dim', id: 'hear2' }, HEAR[1]), h('canvas', { id: 'live', class: 'trace', 'aria-hidden': 'true' }))); }
   else if (c) A.replaceChildren(cryCard(c));
   else {
     const r = E.rhythm(events, now, ageM());
@@ -312,7 +314,7 @@ function drawSet() {
       h('p', {}, '울음 번역기가 아니라, 먹고 잔 시간과 보이는 모습으로 어림하는 앱이야. 적어 준 이유가 쌓이면 이 아기에게 맞게 조금씩 바뀌어.'),
       h('p', {}, '배우는 방식 네 가지를 점수로 견줘서 이 아기에게 잘 맞는 쪽을 써. 소리도 그중 하나라 점수가 앞설 때만 쓰는데, 안 쓰게 될 가능성이 커.'),
       h('h3', {}, '근거가 있는 것'),
-      h('ul', {}, ['입맛 다시기, 손 빨기, 고개 돌려 찾기는 배고픔 신호 (미국 CDC). 우는 건 배고픔의 늦은 신호야.', '하품, 눈 비비기는 졸림 신호 (클리블랜드 클리닉)', '울음이 맞는지 가리기: 진짜 울음과 생활 소리로 배웠어. 배운 적 없는 녹음에서 울음의 84~92%를 알아들었고, 생활 소리는 12%쯤 울음으로 착각해. 웃음소리와 고양이 소리를 자주 헷갈려.', '먹는 간격은 CDC, 깨어 있는 시간은 클리블랜드 클리닉이 말하는 범위 안에서 골랐어. 아기마다 달라.'].map(t => h('li', {}, t))),
+      h('ul', {}, ['입맛 다시기, 손 빨기, 고개 돌려 찾기는 배고픔 신호 (미국 CDC). 우는 건 배고픔의 늦은 신호야.', '하품, 눈 비비기는 졸림 신호 (클리블랜드 클리닉)', '울음이 맞는지 가리기: 진짜 울음과 생활 소리로 배웠어. 배운 적 없는 녹음 모음에서 울음의 87~96%를 알아들었고, 생활 소리는 5%, 웃음이나 고양이처럼 헷갈리는 소리는 10%쯤 울음으로 착각해. 아이 말소리와 노래를 제일 자주 헷갈려.', '먹는 간격은 CDC, 깨어 있는 시간은 클리블랜드 클리닉이 말하는 범위 안에서 골랐어. 아기마다 달라.'].map(t => h('li', {}, t))),
       h('h3', {}, '근거가 약하거나 없는 것'),
       h('ul', {}, ['울음소리로 이유 맞히기: 아기 24명의 울음으로 배고픔·외로움·불편함을 가린 2023년 연구에서 AI 36%, 사람 약 35%였어. 같은 녹음으로 직접 다시 재도 33~36%였어. 찍으면 33%야.', '울음소리로 아픔 알아채기: 평범한 울음 10번 중 1번을 아픔으로 잘못 알리게 해도 아픈 울음의 절반을 놓쳐서 넣지 않았어.', '"네", "아우" 같은 던스턴 방식: 독립된 검증을 찾지 못했어.', '신호마다 몇 점을 줄지, 기저귀 3시간 기준, 다리 오므림을 가스로 보는 것: 자료 없이 어림해서 정했어.'].map(t => h('li', {}, t)))], 'card text'),
     fold('src', '녹음 자료 출처', () => [
@@ -320,6 +322,7 @@ function drawSet() {
       h('ul', {}, [
         ['Donate-a-Cry corpus', 'Donate-a-Cry 캠페인, 정리본 KTH (A. N. Rizal, J. Jan, L. Dürlich, S. Chen). 이용 조건 ODbL 1.0', 'github.com/gveres/donateacry-corpus'],
         ['ESC-50: Dataset for Environmental Sound Classification', 'K. J. Piczak, 2015. 이용 조건 CC BY-NC 3.0 (비상업). 녹음마다의 원작자는 주소 안의 LICENSE에 있어.', 'github.com/karoldvl/ESC-50'],
+        ['FSD50K (CC0 녹음만)', 'E. Fonseca, X. Favory, J. Pons, F. Font, X. Serra, 2022. 모음과 분류표 CC BY 4.0, 배운 녹음은 저작권을 푼 CC0. 웃음, 고양이, 비명처럼 헷갈리는 소리를 여기서 배웠어.', 'zenodo.org/records/4060432'],
         ['EnesBabyCries1', 'M. Lockhart-Bouron, A. Anikin, K. Pisanski 외, Communications Psychology, 2023. 저자들이 다시 쓸 수 있게 공개한 자료', 'osf.io/ru7na, doi.org/10.1038/s44271-023-00022-z'],
       ].map(([n, t, u]) => h('li', {}, h('b', {}, n), h('br'), t, h('br'), h('small', {}, u))))], 'card text src'),
     h('div', { class: 'row foot' },
