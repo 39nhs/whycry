@@ -16,7 +16,7 @@
 
 ## 만들기
 - `www/` 앱 화면. `engine.js`가 소리 분석과 추측, `app.js`가 화면과 저장
-- `android/` 껍데기. `bash android/build.sh` (윈도우 Git Bash, 안드로이드 SDK 35와 build-tools 36, JDK 17 이상). Gradle은 안 쓴다
+- `android/` 껍데기. `bash android/build.sh` (윈도우 Git Bash, 안드로이드 SDK 37과 build-tools 36, JDK 17 이상). Gradle은 안 쓴다. 플레이 스토어용은 `bash android/build.sh aab`
 - 서명 키가 없으면 새로 만든다. 비밀번호는 환경 변수 `KEY_PASS`(안 정하면 `android`). 키가 바뀌면 깔린 앱 위에 덮어 깔 수 없다
 - 새 판을 낼 때는 `AndroidManifest.xml`의 versionCode를 올린다
 - 시험: `node test/engine.test.js`, `node test/watch.sim.js odd 10`

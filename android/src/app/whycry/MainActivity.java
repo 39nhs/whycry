@@ -21,7 +21,8 @@ public class MainActivity extends Activity {
     private WebView web;
     private PermissionRequest pendingMic;
     private ValueCallback<Uri[]> pendingFile;
-    private String pendingSave;
+    private boolean loaded;
+    private String later;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -51,6 +52,9 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new Phone(), "Phone");
         web.setWebViewClient(new WebViewClient() {
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) { return asset(r.getUrl()); }
+            @Override public void onPageFinished(WebView v, String url) { loaded = true; if (later != null) { v.evaluateJavascript(later, null); later = null; } }
+            // 화면을 그리는 쪽이 메모리 부족으로 꺼지면 앱까지 죽지 않고 다시 연다.
+            @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) { recreate(); return true; }
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return !HOST.equals(r.getUrl().getHost()); }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -78,6 +82,9 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 30) {
             int m = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             getWindow().getInsetsController().setSystemBarsAppearance(dark ? 0 : m, m);
+        } else if (!dark) {
+            int f = android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            getWindow().getDecorView().setSystemUiVisibility(f | android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         }
         getWindow().setStatusBarColor(getColor(R.color.bg));
         getWindow().setNavigationBarColor(getColor(R.color.bg));
@@ -106,20 +113,30 @@ public class MainActivity extends Activity {
         Uri u = res == RESULT_OK && d != null ? d.getData() : null;
         if (code == OPEN && pendingFile != null) { pendingFile.onReceiveValue(u == null ? null : new Uri[]{u}); pendingFile = null; }
         if (code == SAVE) {
-            String text = pendingSave; pendingSave = null;
-            if (u == null || text == null) return;
-            boolean ok;
-            try (OutputStream o = getContentResolver().openOutputStream(u, "wt")) { o.write(text.getBytes(StandardCharsets.UTF_8)); ok = true; } catch (Exception e) { ok = false; }
-            web.evaluateJavascript("onSaved(" + ok + ")", null);
+            if (u != null) {
+                boolean ok = false;
+                try (InputStream i = new FileInputStream(draft()); OutputStream o = getContentResolver().openOutputStream(u, "wt")) {
+                    byte[] buf = new byte[65536]; int n;
+                    while ((n = i.read(buf)) > 0) o.write(buf, 0, n);
+                    ok = true;
+                } catch (Exception ignored) { }
+                tell("onSaved(" + ok + ")");
+            }
+            draft().delete();
         }
     }
+
+    /** 저장할 곳을 고르는 동안 앱이 꺼져도 백업 내용을 잃지 않게 잠깐 파일로 둔다. */
+    private File draft() { return new File(getCacheDir(), "backup.json"); }
+    private void tell(String js) { if (loaded) web.evaluateJavascript(js, null); else later = js; }
+    @Override protected void onDestroy() { web.destroy(); super.onDestroy(); }
 
     private class Phone {
         @JavascriptInterface public void save(String name, String text) {
             runOnUiThread(() -> {
-                pendingSave = text;
+                try (OutputStream o = new FileOutputStream(draft())) { o.write(text.getBytes(StandardCharsets.UTF_8)); } catch (IOException e) { tell("onSaved(false)"); return; }
                 try { startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE, name), SAVE); }
-                catch (Exception e) { pendingSave = null; web.evaluateJavascript("onSaved(false)", null); }
+                catch (Exception e) { tell("onSaved(false)"); }
             });
         }
     }

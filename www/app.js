@@ -78,13 +78,17 @@ async function changed() { for (const c of cries) if (!c.label && Date.now() - c
 let rec = null;
 async function startRec() {
   if (rec) return stopRec();
-  rec = { chunks: [], n: 0, pts: [] };
+  const r = rec = { chunks: [], n: 0, pts: [] };
+  // 마이크를 켜는 사이에 화면을 옮기거나 나갔으면 여기서 멈추고 마이크를 끈다.
+  const gone = () => { if (rec === r) return false; r.stream?.getTracks().forEach(t => t.stop()); if (r.ac && r.ac.state !== 'closed') r.ac.close(); return true; };
   try {
-    rec.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
-    const ac = rec.ac = new AudioContext(); await ac.audioWorklet.addModule('rec.js'); await ac.resume();
+    r.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
+    if (gone()) return;
+    const ac = r.ac = new AudioContext(); await ac.audioWorklet.addModule('rec.js'); await ac.resume();
+    if (gone()) return;
     const node = new AudioWorkletNode(ac, 'rec'), mute = ac.createGain(); mute.gain.value = 0;
-    ac.createMediaStreamSource(rec.stream).connect(node).connect(mute).connect(ac.destination);
-    const r = rec; let next = 0; r.fs = ac.sampleRate; r.tail = new Float32Array(Math.ceil(r.fs * .045));
+    ac.createMediaStreamSource(r.stream).connect(node).connect(mute).connect(ac.destination);
+    let next = 0; r.fs = ac.sampleRate; r.tail = new Float32Array(Math.ceil(r.fs * .045));
     node.port.onmessage = ({ data }) => {
       if (rec !== r || r.done) return;
       r.chunks.push(data); r.n += data.length; r.tail.copyWithin(0, data.length); r.tail.set(data.subarray(-r.tail.length), Math.max(0, r.tail.length - data.length));
@@ -93,6 +97,7 @@ async function startRec() {
       if (s >= LISTEN) stopRec();
     };
   } catch (e) {
+    if (gone()) return;
     const denied = e.name === 'NotAllowedError'; cleanRec(); render();
     return dialog(h('h2', {}, '마이크를 못 켰어'), h('p', {}, denied ? '휴대폰 설정 > 앱 > 왜 울어? > 권한에서 마이크를 허용해 줘. 녹음 없이도 추측은 할 수 있어.' : '다른 앱이 마이크를 쓰고 있는지 확인해 줘. (' + e.name + ')'), h('div', { class: 'row', style: 'margin-top:18px' }, btn('닫기', closeDlg, 'btn')));
   }
@@ -111,15 +116,21 @@ async function stopRec() {
   const pts = r.pts, fs = r.fs; cleanRec();
   const x = E.resample(all, fs), a = E.analyze(x); await newCry(a, pts, x);
 }
+let making = false;
 async function newCry(a, pts, x) {
+  if (making) return; making = true;
+  try { await addCry(a, pts, x); } finally { making = false; }
+}
+async function addCry(a, pts, x) {
   const id = newId(), t = Date.now(), c = { id, t, signs: [], label: null, features: a?.isCry ? a.features : null, fv: E.FEATURE_VERSION, heard: a ? (a.isCry ? 'cry' : a.why) : 'none', f0: a ? Math.round(a.f0 || 0) : 0, pts: pts || null };
   // 자는 중에 울었으면 깬 것이다. 안 적으면 깨어 있던 시간이 계속 0으로 남는다.
-  let woke = null;
+  let woke = null, full = false;
   if (lastEv('sleep', 'wake')?.type === 'sleep') { woke = { id: newId(), type: 'wake', t }; events.push(woke); await put('events', woke); }
   cries.push(c); await reguess(c);
-  if (x && a.isCry && S.keep) { const i16 = new Int16Array(x.length); for (let i = 0; i < x.length; i++) i16[i] = Math.max(-1, Math.min(1, x[i])) * 32767; await put('audio', { id, pcm: i16.buffer }); }
+  if (x && a.isCry && S.keep) { const i16 = new Int16Array(x.length); for (let i = 0; i < x.length; i++) i16[i] = Math.max(-1, Math.min(1, x[i])) * 32767; try { await put('audio', { id, pcm: i16.buffer }); } catch { full = true; } }
   activeId = id; page('now'); render(); scrollTo(0, 0);
   if (woke) toast('자다가 울어서 깬 걸로 적었어', ['취소', () => removeEvent(woke)]);
+  else if (full) toast('저장 공간이 모자라서 녹음은 못 남겼어. 기록은 남았어.');
 }
 /* 울음의 음높이를 점으로 그린다. 위로 갈수록 높은 소리, 클수록 큰 소리. */
 function trace(cv, pts) {
@@ -134,14 +145,17 @@ function trace(cv, pts) {
 /* 받침에 맞춰 '로'나 '으로' */
 const ro = w => { const k = (w.charCodeAt(w.length - 1) - 0xAC00) % 28; return k && k !== 8 ? '으로' : '로'; };
 async function setLabel(c, label) {
+  const old = c.label !== label && c.auto && events.find(e => e.id === c.auto);
+  if (c.label !== label) c.auto = null;
   c.label = label; c.labeledAt = Date.now(); await put('cries', c);
+  if (old) await removeEvent(old);      // 이유를 고치면 그때 같이 적은 돌봄 기록도 거둔다
   const type = { hungry: 'feed', sleepy: 'sleep', diaper: 'diaper' }[label], now = Date.now(); let extra = '';
   if (type && now - c.t < 3 * HOUR) {
     const t = now - c.t < 30 * MIN ? now : c.t + 10 * MIN;
-    if (!events.some(e => e.type === type && Math.abs(e.t - t) < 30 * MIN && e.t >= c.t - 5 * MIN)) { await addEvent(type, t, true); extra = ` ${EV[type]}도 같이 기록했어.`; }
+    if (!events.some(e => e.type === type && Math.abs(e.t - t) < 30 * MIN && e.t >= c.t - 5 * MIN)) { c.auto = (await addEvent(type, t, true)).id; await put('cries', c); extra = ` ${EV[type]}도 같이 기록했어.`; }
   }
   const before = model.watch.now; if (activeId === c.id) activeId = null; relearn(); await changed();
-  if (model.watch.now !== before) extra += ` 점수를 보고 '${METHOD[model.watch.now]}'로 바꿨어.`;
+  if (model.watch.now !== before) extra += ` 점수를 보고 '${METHOD[model.watch.now]}'${ro(METHOD[model.watch.now])} 바꿨어.`;
   toast((label === 'unknown' ? '모르는 걸로 적었어.' : NAME[label] + ro(NAME[label]) + ' 적었어.') + extra, ['고치기', () => openCry(c)]);
 }
 const askBtns = (c, after) => h('div', { class: 'ask' }, FIXED.map(([k, l]) => btn(l, () => { after?.(); setLabel(c, k); })), btn('모르겠어', () => { after?.(); setLabel(c, 'unknown'); }, 'full'));
@@ -218,7 +232,7 @@ function drawNow() {
   }
   $('#waiting').replaceChildren(...(wait.length && !rec ? [h('h2', {}, '이유를 안 적은 울음'), h('ul', { class: 'list' }, wait.slice(0, 5).map(cryRow))] : []));
 }
-const birthInput = () => h('input', { type: 'date', value: S.birth, max: local(Date.now()).slice(0, 10), onchange: async e => { if (e.target.value && new Date(e.target.value) > Date.now()) return; S.birth = e.target.value; await saveSet(); await changed(); } });
+const birthInput = () => h('input', { type: 'date', value: S.birth, max: local(Date.now()).slice(0, 10), onchange: async e => { if (e.target.value && new Date(e.target.value + 'T00:00') > Date.now()) { e.target.value = S.birth; return toast('오늘보다 뒤 날짜는 안 돼.'); } S.birth = e.target.value; await saveSet(); await changed(); } });
 function cryRow(c) {
   const cv = c.pts ? h('canvas', { 'aria-hidden': 'true' }) : h('span'); if (c.pts) requestAnimationFrame(() => trace(cv, c.pts));
   return h('li', {}, h('button', { type: 'button', onclick: () => openCry(c) }, h('time', {}, clock(c.t)), h('span', { class: 'cry' }, '울음: ' + (c.label ? NAME[c.label] || '이유 모름' : '이유 안 적음')), cv));
@@ -237,7 +251,7 @@ function drawLog() {
   out.push(h('div', { class: 'card' }, h('p', { class: 'dim' }, '배우는 방식 점수'),
     h('ul', { class: 'methods' }, w.table.map(m => h('li', m.method === w.now ? { class: 'on' } : {}, h('span', {}, METHOD[m.method]), h('b', {}, m.points === null ? '-' : m.points + '점'), h('em', {}, m.method === w.now ? '쓰는 중' : m.n ? `${m.n}번 채점` : '아직')))),
     h('p', { class: 'why' }, '울 때마다 네 방식이 따로 답을 내고, 이유를 적으면 채점해. 최근 기록에서 확실히 앞서는 방식으로 갈아타고, 뒤집히면 되돌아가. 아무거나 찍으면 17점쯤이야.'),
-    last ? h('p', { class: 'why' }, `${new Date(last.t).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric' })}에 '${METHOD[last.from]}'에서 '${METHOD[last.to]}'로 바꿨어.`) : null));
+    last ? h('p', { class: 'why' }, `${new Date(last.t).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric' })}에 '${METHOD[last.from]}'에서 '${METHOD[last.to]}'${ro(METHOD[last.to])} 바꿨어.`) : null));
   const items = [...events.map(e => ({ t: e.t, e })), ...cries.map(c => ({ t: c.t, c }))].sort((a, b) => b.t - a.t), lim = Date.now() - logDays * DAY, days = new Map();
   for (const i of items) if (i.t > lim) { const k = new Date(i.t).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' }); if (!days.has(k)) days.set(k, []); days.get(k).push(i); }
   for (const [k, v] of days) out.push(h('h2', {}, k), h('ul', { class: 'list' }, v.map(i => i.c ? cryRow(i.c) : h('li', {}, h('button', { type: 'button', onclick: () => editEvent(i.e) }, h('time', {}, clock(i.t)), h('span', {}, EV[i.e.type]), h('span'))))));
@@ -282,9 +296,11 @@ window.onBack = () => { if ($('#dlg').open) { closeDlg(); return true; } if (rec
 window.onHide = () => { if (rec && !rec.done) { cleanRec(); render(); } };
 function readBackup(d) {
   const num = Number.isFinite, bad = () => { throw new Error('format'); };
+  const list = g => g == null || (Array.isArray(g) && g.length === 6 && g.every(x => NAME[x.reason] && num(x.p)));
+  const marks = b => b == null || (typeof b === 'object' && Object.values(b).every(p => Array.isArray(p) && p.length === 6 && p.every(num)));
   if (d?.app !== 'whycry' || !Array.isArray(d.events) || !Array.isArray(d.cries)) bad();
   const ev = d.events.map(e => num(e.id) && num(e.t) && EV[e.type] ? { id: e.id, t: e.t, type: e.type } : bad());
-  const cr = d.cries.map(c => num(c.id) && num(c.t) && c.ctx && Array.isArray(c.guess) && c.guess.length === 6 && c.guess.every(g => NAME[g.reason] && num(g.p)) && (c.features === null || (Array.isArray(c.features) && c.features.length === 33 && c.features.every(num))) && (c.label === null || c.label === 'unknown' || NAME[c.label]) && Array.isArray(c.signs) && (c.pts === null || Array.isArray(c.pts)) ? c : bad());
+  const cr = d.cries.map(c => num(c.id) && num(c.t) && c.ctx && Array.isArray(c.guess) && c.guess.length === 6 && c.guess.every(g => NAME[g.reason] && num(g.p)) && (c.features === null || (Array.isArray(c.features) && c.features.length === 33 && c.features.every(num))) && (c.label === null || c.label === 'unknown' || NAME[c.label]) && Array.isArray(c.signs) && Array.isArray(c.ctx.signs) && ['feed', 'diaper', 'awake', 'feedR', 'wakeR', 'diaperR'].every(k => c.ctx[k] === null || num(c.ctx[k])) && (c.pts == null || (Array.isArray(c.pts) && c.pts.every(p => Array.isArray(p) && p.length === 3 && p.every(num)))) && list(c.first) && marks(c.bets) ? c : bad());
   return { ev, cr, set: { name: String(d.settings?.name || '').slice(0, 12), birth: /^\d{4}-\d\d-\d\d$/.test(d.settings?.birth) ? d.settings.birth : '', keep: d.settings?.keep !== false } };
 }
 $('#file').onchange = async e => {
@@ -301,6 +317,6 @@ $('#file').onchange = async e => {
 /* ---------- 시작 ---------- */
 $('#rec').onclick = startRec; $('#norec').onclick = () => { if (!rec) newCry(null, null, null); };
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => { if (rec) { cleanRec(); } page(b.dataset.page); render(); scrollTo(0, 0); });
-document.addEventListener('visibilitychange', () => { if (document.hidden) onHide(); else render(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) onHide(); else if (!document.activeElement?.matches('#set input, #now input')) render(); });
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => render());
 openDb().then(() => { relearn(); render(); $('#dock').inert = false; navigator.storage?.persist?.(); setInterval(() => { if (!rec && cur === 'now' && !activeId && !$('#now input')) drawNow(); }, 30e3); }).catch(e => $('#active').replaceChildren(h('div', { class: 'card' }, h('p', {}, '기록을 불러오지 못했어. 앱을 완전히 껐다 켜 줘. 계속 이러면 앱을 지우지 말고 알려줘. (' + (e?.name || e) + ')'))));
