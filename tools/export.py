@@ -4,7 +4,7 @@ import sys,os,json,base64
 import numpy as np, torch
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import net as N
 name,t=sys.argv[1],float(sys.argv[2]); out=(sys.argv+[''])[3] or os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','www','model.js')
-n=N.Net(); n.load_state_dict(torch.load(f'{N.R}/net/{name}.pt')); n.eval(); W={}
+st=torch.load(f'{N.R}/net/{name}.pt'); n=N.Net(st['a.weight'].shape[0],st['b.weight'].shape[0],st['o.weight'].shape[1]); n.load_state_dict(st); n.eval(); W={}
 def put(k,c,bn=None):
     w=c.weight.detach().numpy().astype(float); b=c.bias.detach().numpy().astype(float) if c.bias is not None else np.zeros(len(w))
     if bn: g=(bn.weight/(bn.running_var+bn.eps).sqrt()).detach().numpy(); w=w*g.reshape(-1,*[1]*(w.ndim-1)); b=b*g+(bn.bias-bn.running_mean*torch.from_numpy(g)).detach().numpy()
@@ -13,7 +13,7 @@ def put(k,c,bn=None):
 put('a',n.a,n.na); put('b',n.b,n.nb); put('c',n.c,n.nc); put('o',n.o); dil=[]
 for i,b in enumerate(n.bl): put(f'd{i}',b.a,b.na); put(f'p{i}',b.b,b.nb); dil.append(b.a.dilation[0])
 M=dict(t=t,win=N.WIN,top=N.TOP,dil=dil,w=W)
-open(out,'w',encoding='utf8',newline='\n').write('''/* 울음인지 가리는 작은 신경망(실시간, 숫자 만 개쯤). 녹음이 아니라 배운 숫자만 들어 있다.
+open(out,'w',encoding='utf8',newline='\n').write('''/* 울음인지 가리는 작은 신경망(실시간, 숫자 2만 개쯤). 녹음이 아니라 배운 숫자만 들어 있다.
    이 파일은 MIT가 아니라 CC BY-NC 3.0(비상업)이다. 배운 자료와 조건은 NOTICE.md, 만드는 법은 README.md.
    Contains information from donateacry-corpus, which is made available here under the Open Database License (ODbL). */'''+'\nconst CRY_MODEL = '+json.dumps(M,separators=(',',':'))+';\nif (typeof module !== \'undefined\' && module.exports) module.exports = CRY_MODEL;\n')
 P=[]

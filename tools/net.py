@@ -3,7 +3,8 @@
 import json,os,sys,re,zlib,time
 import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
 R=os.environ.get('CRY_DATA') or os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','data')
-NB,DECAY,TOP,WIN=28,.01,31,156
+NB,DECAY,TOP,WIN=28,.01,int(os.environ.get('TOP',31)),156
+ROUGH=int(os.environ.get('ROUGH',0)); SEED=int(os.environ.get('SEED',7)); WIDE=int(os.environ.get('WIDE',0)); EMA=int(os.environ.get('EMA',0))   # ROUGH=1: 먹먹한 소리·웅웅거림·울림·드문드문 우는 소리도 만들어 배운다
 SETS=['esc','donate','enes','speech','fsd']
 def load(sets):
     M,D=[],[]; o=0; escf={m['g'][3:]:m['fold']-1 for m in json.load(open(R+'/esc.json'))}
@@ -39,7 +40,7 @@ def pool(z): return z.topk(min(TOP,z.shape[1]),1)[0].mean(1)
 def running(z):  # 앱에서처럼 최근 5초에서 가장 울음 같은 1초 치 평균을 계속 본다
     z=np.concatenate([np.full(WIN-1,-8.),z]); w=np.lib.stride_tricks.sliding_window_view(z,WIN)[::4]; return np.partition(w,WIN-TOP,axis=1)[:,-TOP:].mean(1)
 def main():
-    name,fold,out,steps=sys.argv[1],int(sys.argv[2]),(sys.argv+['-']*2)[3],int((sys.argv+['']*3)[4] or 3000); torch.set_num_threads(2); torch.manual_seed(fold+7); rng=np.random.default_rng(fold+7)
+    name,fold,out,steps=sys.argv[1],int(sys.argv[2]),(sys.argv+['-']*2)[3],int((sys.argv+['']*3)[4] or 3000); torch.set_num_threads(2); torch.manual_seed(fold+SEED); rng=np.random.default_rng(fold+SEED)
     M,D=load(SETS); tr=[m for m in D if m['c']>=0 and m['f']!=fold and m['set']!=out]
     pos=[m for m in tr if m['c']==1]; neg=[m for m in tr if m['c']==0]; share={'donate':.42,'enes':.3,'esc':.13,'fsd':.15}; ns={'esc':.35,'fsd':.55,'speech':.1}; hard={'Laughter':3,'Cat':3,'Child_speech_and_kid_speaking':3,'Screaming':2.5,'Singing':2,'Fowl':2,'Yell':2,'Shout':1.5,'cat':3,'laughing':3,'hen':2,'siren':2,'crow':1.5,'rooster':1.5}
     def wts(L,sh):
@@ -54,17 +55,27 @@ def main():
             s=rng.integers(0,len(a)-T+1)
             if np.mean(e[s:s+T]>pk-4)>.12: break
         return a[s:s+T]
-    net=Net(); opt=torch.optim.AdamW(net.parameters(),2e-3,weight_decay=.02); sch=torch.optim.lr_scheduler.OneCycleLR(opt,4e-3,total_steps=steps,pct_start=.15); B=64; GB=torch.distributions.Gamma(3.,3.).sample((60000,NB)).clamp_min(1e-3).log(); t0=time.time(); tt=torch.linspace(-1,1,NB); run=0
+    net=Net(16,24,48) if WIDE else Net(); avg={k:v.detach().clone() for k,v in net.state_dict().items()}; opt=torch.optim.AdamW(net.parameters(),2e-3,weight_decay=.02); sch=torch.optim.lr_scheduler.OneCycleLR(opt,4e-3,total_steps=steps,pct_start=.15); B=64; GB=torch.distributions.Gamma(3.,3.).sample((60000,NB)).clamp_min(1e-3).log(); t0=time.time(); tt=torch.linspace(-1,1,NB); run=0
     for it in range(steps):
         T=int(rng.integers(125,313)); ip=rng.choice(len(pos),B//2,p=wp); i2=rng.choice(len(neg),B//2,p=wn); ib=rng.integers(0,len(bg),B)
         x=torch.from_numpy(np.stack([crop(pos[i],T) for i in ip]+[crop(neg[i],T) for i in i2])); y=torch.cat([torch.ones(B//2),torch.zeros(B//2)]); b=torch.from_numpy(np.stack([crop(bg[i],T) for i in ib]))
         def eq(v): q=len(v); e=torch.randn(q,1)*.8*tt+torch.randn(q,1)*.5*(tt**2-.35)+torch.randn(q,1)*.4*torch.sin(3*tt+6.28*torch.rand(q,1))+torch.randn(q,NB)*.2; return v+e[:,None]
         if rng.random()<.6:                                 # 높낮이를 한두 칸 옮긴다
             sh=float(rng.uniform(-1.5,1.5)); p=(torch.arange(NB)+sh).clamp(0,NB-1); l=p.floor().long(); h=(l+1).clamp(max=NB-1); x=x[...,l]*(1-(p-l))+x[...,h]*(p-l)
+        if ROUGH:
+            if rng.random()<.5:                             # 울림: 앞 소리의 꼬리가 천천히 줄며 남는다
+                d=(-13.8*.016/torch.empty(B,1,1).uniform_(.25,.9)); q=torch.arange(T)[None,:,None]*d; tail=torch.logcumsumexp(x-q,1)+q; k=(torch.rand(B,1,1)<.6); x=torch.where(k,torch.logaddexp(x,tail-torch.empty(B,1,1).uniform_(1.5,4.)),x)
+            f0=torch.empty(B,1).uniform_(3,20); cutoff=-(torch.arange(NB)[None]-f0).clamp_min(0)*torch.empty(B,1).uniform_(.1,.45); x=x+(cutoff*(torch.rand(B,1)<.35))[:,None]      # 먹먹한 소리
+            for i in np.nonzero(rng.random(B)<.25)[0]:      # 드문드문: 짧은 토막만 남긴다
+                w=int(rng.integers(45,100)); e=x[i].amax(1); c=int(torch.nn.functional.avg_pool1d(e.exp()[None,None],15,1,7)[0,0].argmax()) if rng.random()<.7 else int(rng.integers(T)); o=max(0,min(T-w,c-w//2)); mk=torch.ones(T,dtype=torch.bool); mk[o:o+w]=False; x[i,mk]=x[i].amin()
         x,b=eq(x),eq(b); pk=lambda v:torch.logsumexp(v,2).amax(1)[:,None,None]; snr=torch.rand(B,1,1)*25+torch.where(y>0,0.,-5.)[:,None,None]; use=(torch.rand(B,1,1)<.5)
-        x=x-pk(x); b=b-pk(b)-snr*.2303; b=torch.where(use,b,torch.full_like(b,-40)); fl=-(torch.rand(B,1,1)*40+15)*.2303+torch.randn(B,1,1)*.7*tt; g=torch.stack([GB[o:o+T] for o in torch.randint(0,59600,(B,)).tolist()])
-        z=net(norm(torch.logsumexp(torch.stack([x,b,fl-3.3+g]),0))); loss=F.binary_cross_entropy_with_logits(pool(z),y*.96+.02); opt.zero_grad(); loss.backward(); nn.utils.clip_grad_norm_(net.parameters(),2.); opt.step(); sch.step(); run=.98*run+.02*loss.item() if it else loss.item()
+        x=x-pk(x); b=b-pk(b)-snr*.2303; b=torch.where(use,b,torch.full_like(b,-40)); fl=-(torch.rand(B,1,1)*40+15)*.2303+torch.randn(B,1,1)*.7*tt; fl=(torch.where(torch.rand(B,1,1)<.3,fl-torch.rand(B,1,1)*3*(tt+1)+torch.rand(B,1,1)*3,fl) if ROUGH else fl); g=torch.stack([GB[o:o+T] for o in torch.randint(0,59600,(B,)).tolist()])
+        z=net(norm(torch.logsumexp(torch.stack([x,b,fl-3.3+g]),0))); loss=F.binary_cross_entropy_with_logits(pool(z),y*.96+.02); opt.zero_grad(); loss.backward(); nn.utils.clip_grad_norm_(net.parameters(),2.); opt.step(); sch.step()
+        if EMA:                                             # 배운 값을 천천히 따라가는 평균을 최종으로 쓴다(덜 흔들림)
+            a=min(.998,(it+1)/(it+10)); [avg[k].mul_(a).add_(v,alpha=1-a) if v.is_floating_point() else avg[k].copy_(v) for k,v in net.state_dict().items()]
+        run=.98*run+.02*loss.item() if it else loss.item()
         if it%500==499: print(name,it+1,round(run,3),f'{time.time()-t0:.0f}s',flush=True)
+    if EMA: net.load_state_dict(avg)
     net.eval(); os.makedirs(R+'/net',exist_ok=True); torch.save(net.state_dict(),f'{R}/net/{name}.pt'); res=[]
     P,Q=load(['pain']); 
     with torch.no_grad():

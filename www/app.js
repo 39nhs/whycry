@@ -189,12 +189,8 @@ function because(c) {
   const top = c.guess[0].reason, m = x.hour == null ? '' : x.hour < 7 && top === 'hungry' ? ' 밤과 새벽엔 배고픈 울음이 흔해.' : x.hour >= 18 && x.hour < 23 && top === 'cuddle' ? ' 저녁엔 안아달라는 울음이 흔해.' : '';
   return a.join(', ') + '.' + m;
 }
-function soundNote(c) {
-  if (c.heard === 'none') return '';
-  if (c.heard !== 'cry') return { short: '녹음이 너무 짧아서', quiet: '소리가 너무 작아서', noise: '울음소리가 잘 안 잡혀서', other: '아기 울음처럼 안 들려서', adult: '아기 울음보다 낮은 소리라서' }[c.heard] + ' 소리는 안 썼어.';
-  if (c.usedSound) return '이 아기 울음소리도 같이 봤어.';
-  return '소리는 점수만 재고 추측에는 안 넣었어.';
-}
+const NOCRY = { short: '녹음이 너무 짧아서', quiet: '소리가 너무 작아서', noise: '울음소리가 잘 안 잡혀서', other: '아기 울음처럼 안 들려서', adult: '아기 울음보다 낮은 소리라서' };
+const soundNote = c => c.heard !== 'cry' ? '' : c.usedSound ? '이 아기 울음소리도 같이 봤어.' : '소리는 점수만 재고 추측에는 안 넣었어.';
 const known = c => c.ctx.feed !== null || c.ctx.awake !== null || c.signs.some(s => !s.startsWith('x_')) || c.usedSound;
 const showHospital = () => dialog(hospital(), h('div', { class: 'row end' }, btn('닫기', closeDlg, 'btn')));
 const askDlg = c => dialog(h('h2', {}, '뭐 하니까 그쳤어?'), askBtns(c, closeDlg), h('div', { class: 'row end' }, btn('닫기', closeDlg, 'btn')));
@@ -219,6 +215,7 @@ function cryCard(c) {
   return h('article', { class: 'card' },
     Date.now() - c.t > 5 * MIN ? h('p', { class: 'dim' }, when(c.t) + ' 울음') : null, cv,
     !left.length ? null : h('p', { class: 'answer' }, !k ? '아직은 모르겠어' : !sure ? `잘 모르겠어. 굳이 고르면 ${NAME[g[0].reason]}` : two ? `${NAME[g[0].reason]} 아니면 ${NAME[g[1].reason]}` : SAY[g[0].reason]),
+    NOCRY[c.heard] ? h('p', {}, NOCRY[c.heard] + ' 소리는 안 썼어.' + (k ? ' 적어 둔 것만 보고 고른 거야.' : '')) : null,
     h('p', { class: 'dim' }, !k ? '위에서 먹은 시간과 깬 시간을 적으면 추측할 수 있어. 그 전에는 흔한 것부터 권할게.' : because(c)),
     tryBox(c, left),
     h('h3', {}, '이런 모습이 보여?'), h('div', { class: 'chips' }, SIGNS.map(chip)),
